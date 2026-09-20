@@ -1,0 +1,10 @@
+{
+  "production_job_id": "212bb4f8-50e7-435c-bb76-2f8553fc4041",
+  "order_number": "ORD-PROD-1001",
+  "print_method": "DTG",
+  "width_px": 3000,
+  "height_px": 3000,
+  "dpi": 300,
+  "color_space": "sRGB",
+  "created_at": "2026-09-05T18:32:56.939846+00:00"
+}

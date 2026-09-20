@@ -1,0 +1,6 @@
+{
+  "name": "Vairo AI",
+  "description": "AI-Powered Custom Product E-Commerce & Interactive Visual Design Platform with 2D Customization, 3D Realistic Orbit, AI Studio & Production Hub.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
