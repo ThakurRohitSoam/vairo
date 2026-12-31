@@ -14,6 +14,7 @@ def main() -> int:
     bucket_name = os.environ.get('STORAGE_BUCKET', '').strip()
     region = os.environ.get('STORAGE_REGION', os.environ.get('AWS_REGION', 'us-east-1')).strip()
     verify_ssl = os.environ.get('STORAGE_VERIFY_SSL', 'True').lower() in ('true', '1', 't')
+    addressing_style = os.environ.get('STORAGE_ADDRESSING_STYLE', 'path').strip() or 'path'
 
     if not access_key or not secret_key or not bucket_name:
         print('Missing STORAGE_ACCESS_KEY, STORAGE_SECRET_KEY, or STORAGE_BUCKET environment variables.')
@@ -26,7 +27,7 @@ def main() -> int:
         aws_secret_access_key=secret_key,
         region_name=region,
         verify=verify_ssl,
-        config=Config(signature_version='s3v4'),
+        config=Config(signature_version='s3v4', s3={'addressing_style': addressing_style}),
     )
 
     try:

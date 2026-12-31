@@ -60,7 +60,7 @@ services:
       retries: 10
 
   minio:
-    image: minio/minio:latest
+    image: pgsty/minio:latest
     container_name: vairo_minio
     restart: unless-stopped
     env_file:
@@ -74,31 +74,28 @@ services:
     networks:
       - vairo_network
     healthcheck:
-      test: ["CMD-SHELL", "mc ready local >/dev/null 2>&1 || exit 1"]
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9000/minio/health/live >/dev/null 2>&1 || wget -q --spider http://127.0.0.1:9000/minio/health/live >/dev/null 2>&1 || mc ready local >/dev/null 2>&1 || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 10
       start_period: 10s
 
   minio-init:
-    image: minio/mc:latest
+    image: vairo-backend:${BACKEND_IMAGE_TAG:-dev}
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: dev
     container_name: vairo_minio_init
     restart: "no"
     env_file:
-      - ./env/minio.env
+      - ./env/backend.env
+    command: ["python", "create_bucket.py"]
     depends_on:
       minio:
         condition: service_healthy
     networks:
       - vairo_network
-    entrypoint:
-      - /bin/sh
-      - -c
-      - |
-        set -e
-        mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD"
-        mc mb --ignore-existing "local/$${MINIO_DEFAULT_BUCKET:-vairo-assets}"
-        echo "MinIO bucket '$${MINIO_DEFAULT_BUCKET:-vairo-assets}' is ready."
 
   mailpit:
     image: axllent/mailpit:latest
