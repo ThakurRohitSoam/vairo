@@ -1,0 +1,15 @@
+{
+  "name": "vairo-workspace",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "frontend"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace=vairo",
+    "build": "npm run build --workspace=vairo",
+    "preview": "npm run preview --workspace=vairo",
+    "clean": "npm run clean --workspace=vairo",
+    "lint": "npm run lint --workspace=vairo"
+  }
+}

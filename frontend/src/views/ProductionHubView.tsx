@@ -54,19 +54,25 @@ export const ProductionHubView: React.FC<ProductionHubViewProps> = ({
       });
     });
 
-    // We can also hook up WebSocket for live metric updates here
-    const ws = new WebSocket('ws://localhost:8000/ws/dashboard-metrics/');
-    ws.onmessage = (event) => {
-      const data = JSON.parse(event.data);
-      if (data.type === 'metrics_update' && data.message.event === 'product_added') {
-        import('../services/api').then(({ orderApi }) => {
-          orderApi.getOrderMetrics().then(res => {
-            if (res) setMetrics(res);
+    // Optional WebSocket for live metric updates when a backend WS URL is configured
+    const wsUrl = (import.meta as any).env?.VITE_WS_URL;
+    if (!wsUrl) return;
+    try {
+      const ws = new WebSocket(wsUrl);
+      ws.onmessage = (event) => {
+        const data = JSON.parse(event.data);
+        if (data.type === 'metrics_update' && data.message.event === 'product_added') {
+          import('../services/api').then(({ orderApi }) => {
+            orderApi.getOrderMetrics().then(res => {
+              if (res) setMetrics(res);
+            });
           });
-        });
-      }
-    };
-    return () => ws.close();
+        }
+      };
+      return () => ws.close();
+    } catch {
+      // Ignore WebSocket errors when backend is unavailable
+    }
   }, []);
 
   // Selected Job Details

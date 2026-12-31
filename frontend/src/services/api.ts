@@ -18,6 +18,23 @@ import {
 } from '../types';
 
 const API_BASE_URL = (import.meta as any).env?.VITE_API_URL || '/api/v1';
+const BACKEND_ENABLED = Boolean(
+  (import.meta as any).env?.VITE_API_URL ||
+  (import.meta as any).env?.VITE_HAS_API_PROXY === true ||
+  (import.meta as any).env?.VITE_HAS_API_PROXY === 'true'
+);
+
+async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  if (!BACKEND_ENABLED) {
+    throw new Error('Failed to fetch: backend offline');
+  }
+  const res = await fetch(input, init);
+  const ct = res.headers.get('content-type') || '';
+  if (res.status !== 204 && !ct.includes('application/json')) {
+    throw new Error('Failed to fetch: backend returned non-JSON response');
+  }
+  return res;
+}
 
 // Token Management
 export const getAuthToken = (): string | null => localStorage.getItem('vairo_auth_token') || localStorage.getItem('customcraft_auth_token');
@@ -43,7 +60,7 @@ const getHeaders = (tokenRequired = false): Record<string, string> => {
 // ==========================================
 export async function checkBackendHealth(): Promise<{ status: string; service: string } | null> {
   try {
-    const res = await fetch(`${API_BASE_URL}/health/`, { headers: getHeaders() });
+    const res = await apiFetch(`${API_BASE_URL}/health/`, { headers: getHeaders() });
     if (!res.ok) return null;
     return await res.json();
   } catch (error) {
@@ -60,7 +77,7 @@ export async function requestOtpApi(data: {
   role?: 'customer' | 'vendor';
   is_login?: boolean;
 }): Promise<{ message: string; email: string; otp_debug?: string }> {
-  const res = await fetch(`${API_BASE_URL}/auth/request-otp/`, {
+  const res = await apiFetch(`${API_BASE_URL}/auth/request-otp/`, {
     method: 'POST',
     headers: getHeaders(),
     body: JSON.stringify(data),
@@ -84,7 +101,7 @@ export async function verifyOtpApi(data: {
   business_name?: string;
   is_login?: boolean;
 }): Promise<{ token: string; user: AuthUser; is_new_user?: boolean }> {
-  const res = await fetch(`${API_BASE_URL}/auth/verify-otp/`, {
+  const res = await apiFetch(`${API_BASE_URL}/auth/verify-otp/`, {
     method: 'POST',
     headers: getHeaders(),
     body: JSON.stringify(data),
@@ -119,7 +136,7 @@ export async function verifyOtpApi(data: {
 }
 
 export async function requestPasswordResetOtpApi(email: string): Promise<{ message: string; email: string; otp_debug?: string }> {
-  const res = await fetch(`${API_BASE_URL}/auth/request-password-reset-otp/`, {
+  const res = await apiFetch(`${API_BASE_URL}/auth/request-password-reset-otp/`, {
     method: 'POST',
     headers: getHeaders(),
     body: JSON.stringify({ email }),
@@ -138,7 +155,7 @@ export async function resetPasswordWithOtpApi(data: {
   otp: string;
   new_password: string;
 }): Promise<{ message: string }> {
-  const res = await fetch(`${API_BASE_URL}/auth/reset-password-with-otp/`, {
+  const res = await apiFetch(`${API_BASE_URL}/auth/reset-password-with-otp/`, {
     method: 'POST',
     headers: getHeaders(),
     body: JSON.stringify(data),
@@ -160,7 +177,7 @@ export async function updateProfileApi(data: {
   bio?: string;
   business_name?: string;
 }): Promise<AuthUser> {
-  const res = await fetch(`${API_BASE_URL}/users/profile/`, {
+  const res = await apiFetch(`${API_BASE_URL}/users/profile/`, {
     method: 'PATCH',
     headers: getHeaders(true),
     body: JSON.stringify(data),
@@ -187,10 +204,11 @@ export async function updateProfileApi(data: {
 }
 
 export async function getAddressesApi(): Promise<UserAddress[]> {
-  const res = await fetch(`${API_BASE_URL}/users/addresses/`, {
-    headers: getHeaders(true),
-  });
-  if (!res.ok) return [];
+  try {
+    const res = await apiFetch(`${API_BASE_URL}/users/addresses/`, {
+      headers: getHeaders(true),
+    });
+    if (!res.ok) return [];
   const data = await res.json();
   const list = Array.isArray(data) ? data : data.results || [];
   return list.map((a: any) => ({
@@ -205,10 +223,13 @@ export async function getAddressesApi(): Promise<UserAddress[]> {
     country: a.country,
     isDefault: a.is_default,
   }));
+  } catch {
+    return [];
+  }
 }
 
 export async function createAddressApi(addr: UserAddress): Promise<UserAddress> {
-  const res = await fetch(`${API_BASE_URL}/users/addresses/`, {
+  const res = await apiFetch(`${API_BASE_URL}/users/addresses/`, {
     method: 'POST',
     headers: getHeaders(true),
     body: JSON.stringify({
@@ -242,7 +263,7 @@ export async function createAddressApi(addr: UserAddress): Promise<UserAddress> 
 }
 
 export async function updateAddressApi(id: string, addr: UserAddress): Promise<UserAddress> {
-  const res = await fetch(`${API_BASE_URL}/users/addresses/${id}/`, {
+  const res = await apiFetch(`${API_BASE_URL}/users/addresses/${id}/`, {
     method: 'PUT',
     headers: getHeaders(true),
     body: JSON.stringify({
@@ -276,7 +297,7 @@ export async function updateAddressApi(id: string, addr: UserAddress): Promise<U
 }
 
 export async function deleteAddressApi(id: string): Promise<void> {
-  const res = await fetch(`${API_BASE_URL}/users/addresses/${id}/`, {
+  const res = await apiFetch(`${API_BASE_URL}/users/addresses/${id}/`, {
     method: 'DELETE',
     headers: getHeaders(true),
   });
@@ -297,7 +318,7 @@ export async function registerApi(data: {
   role?: 'customer' | 'vendor';
   business_name?: string;
 }): Promise<{ token: string; user: AuthUser }> {
-  const res = await fetch(`${API_BASE_URL}/auth/register/`, {
+  const res = await apiFetch(`${API_BASE_URL}/auth/register/`, {
     method: 'POST',
     headers: getHeaders(),
     body: JSON.stringify(data),
@@ -331,7 +352,7 @@ export async function loginApi(data: {
   email: string;
   password: string;
 }): Promise<{ token: string; user: AuthUser }> {
-  const res = await fetch(`${API_BASE_URL}/auth/login/`, {
+  const res = await apiFetch(`${API_BASE_URL}/auth/login/`, {
     method: 'POST',
     headers: getHeaders(),
     body: JSON.stringify(data),
@@ -363,7 +384,7 @@ export async function loginApi(data: {
 
 export async function logoutApi(): Promise<void> {
   try {
-    await fetch(`${API_BASE_URL}/auth/logout/`, {
+    await apiFetch(`${API_BASE_URL}/auth/logout/`, {
       method: 'POST',
       headers: getHeaders(true),
     });
@@ -379,7 +400,7 @@ export async function getCurrentUserApi(): Promise<AuthUser | null> {
   if (!token) return null;
 
   try {
-    const res = await fetch(`${API_BASE_URL}/auth/me/`, {
+    const res = await apiFetch(`${API_BASE_URL}/auth/me/`, {
       headers: getHeaders(true),
     });
     if (!res.ok) {
@@ -411,7 +432,7 @@ export async function getCurrentUserApi(): Promise<AuthUser | null> {
 // ==========================================
 export async function fetchCategoriesApi(): Promise<{ id: string; name: string; slug: string }[]> {
   try {
-    const res = await fetch(`${API_BASE_URL}/categories/`, { headers: getHeaders() });
+    const res = await apiFetch(`${API_BASE_URL}/categories/`, { headers: getHeaders() });
     if (!res.ok) return [];
     const data = await res.json();
     return data.results || data;
@@ -433,7 +454,7 @@ export async function fetchProductsApi(params?: {
     if (params?.pincode) query.append('pincode', params.pincode);
 
     const url = `${API_BASE_URL}/products/?${query.toString()}`;
-    const res = await fetch(url, { headers: getHeaders() });
+    const res = await apiFetch(url, { headers: getHeaders() });
     if (!res.ok) return [];
 
     const data = await res.json();
@@ -447,7 +468,7 @@ export async function fetchProductsApi(params?: {
 }
 
 export async function createProductApi(formData: FormData): Promise<ProductItem> {
-  const res = await fetch(`${API_BASE_URL}/products/`, {
+  const res = await apiFetch(`${API_BASE_URL}/products/`, {
     method: 'POST',
     // Don't set Content-Type header; let the browser set it for multipart/form-data with boundary
     headers: (() => {
@@ -468,7 +489,7 @@ export async function createProductApi(formData: FormData): Promise<ProductItem>
 }
 
 export async function deleteProductApi(id: string): Promise<void> {
-  const res = await fetch(`${API_BASE_URL}/products/${id}/`, {
+  const res = await apiFetch(`${API_BASE_URL}/products/${id}/`, {
     method: 'DELETE',
     headers: getHeaders(true),
   });
@@ -479,7 +500,7 @@ export async function deleteProductApi(id: string): Promise<void> {
 
 export async function fetchProductDetailApi(slugOrId: string): Promise<ProductItem | null> {
   try {
-    const res = await fetch(`${API_BASE_URL}/products/${slugOrId}/`, { headers: getHeaders() });
+    const res = await apiFetch(`${API_BASE_URL}/products/${slugOrId}/`, { headers: getHeaders() });
     if (!res.ok) return null;
     const rawProduct = await res.json();
     return mapDjangoProductToFrontend(rawProduct);
@@ -491,7 +512,7 @@ export async function fetchProductDetailApi(slugOrId: string): Promise<ProductIt
 
 export async function fetchPrintableAreasApi(): Promise<any[]> {
   try {
-    const res = await fetch(`${API_BASE_URL}/printable-areas/`, { headers: getHeaders() });
+    const res = await apiFetch(`${API_BASE_URL}/printable-areas/`, { headers: getHeaders() });
     if (!res.ok) return [];
     const data = await res.json();
     return data.results || data;
@@ -506,9 +527,13 @@ export async function fetchPrintableAreasApi(): Promise<any[]> {
 // ==========================================
 export const cartApi = {
   async getCart(): Promise<any> {
-    const res = await fetch(`${API_BASE_URL}/cart/`, { headers: getHeaders(true) });
-    if (!res.ok) return null;
-    return await res.json();
+    try {
+      const res = await apiFetch(`${API_BASE_URL}/cart/`, { headers: getHeaders(true) });
+      if (!res.ok) return null;
+      return await res.json();
+    } catch {
+      return null;
+    }
   },
 
   async addItem(data: {
@@ -518,7 +543,7 @@ export const cartApi = {
     quantity?: number;
     options?: Record<string, any>;
   }): Promise<any> {
-    const res = await fetch(`${API_BASE_URL}/cart/items/`, {
+    const res = await apiFetch(`${API_BASE_URL}/cart/items/`, {
       method: 'POST',
       headers: getHeaders(true),
       body: JSON.stringify(data),
@@ -531,7 +556,7 @@ export const cartApi = {
   },
 
   async updateQuantity(itemId: string, quantity: number): Promise<any> {
-    const res = await fetch(`${API_BASE_URL}/cart/items/${itemId}/`, {
+    const res = await apiFetch(`${API_BASE_URL}/cart/items/${itemId}/`, {
       method: 'PATCH',
       headers: getHeaders(true),
       body: JSON.stringify({ quantity }),
@@ -541,7 +566,7 @@ export const cartApi = {
   },
 
   async removeItem(itemId: string): Promise<any> {
-    const res = await fetch(`${API_BASE_URL}/cart/items/${itemId}/`, {
+    const res = await apiFetch(`${API_BASE_URL}/cart/items/${itemId}/`, {
       method: 'DELETE',
       headers: getHeaders(true),
     });
@@ -550,7 +575,7 @@ export const cartApi = {
   },
 
   async clearCart(): Promise<any> {
-    const res = await fetch(`${API_BASE_URL}/cart/clear/`, {
+    const res = await apiFetch(`${API_BASE_URL}/cart/clear/`, {
       method: 'DELETE',
       headers: getHeaders(true),
     });
@@ -570,7 +595,7 @@ export const assetApi = {
     file_size: number;
     access_scope?: AccessScope;
   }): Promise<UploadUrlResponse> {
-    const res = await fetch(`${API_BASE_URL}/assets/upload-url/`, {
+    const res = await apiFetch(`${API_BASE_URL}/assets/upload-url/`, {
       method: 'POST',
       headers: getHeaders(true),
       body: JSON.stringify(data),
@@ -588,7 +613,7 @@ export const assetApi = {
     width?: number;
     height?: number;
   }): Promise<BackendAsset> {
-    const res = await fetch(`${API_BASE_URL}/assets/confirm-upload/`, {
+    const res = await apiFetch(`${API_BASE_URL}/assets/confirm-upload/`, {
       method: 'POST',
       headers: getHeaders(true),
       body: JSON.stringify(data),
@@ -606,7 +631,7 @@ export const assetApi = {
     const headers: Record<string, string> = {};
     if (token) headers['Authorization'] = `Token ${token}`;
 
-    const res = await fetch(`${API_BASE_URL}/assets/direct-upload/`, {
+    const res = await apiFetch(`${API_BASE_URL}/assets/direct-upload/`, {
       method: 'POST',
       headers: headers,
       body: formData,
@@ -616,14 +641,18 @@ export const assetApi = {
   },
 
   async listAssets(): Promise<BackendAsset[]> {
-    const res = await fetch(`${API_BASE_URL}/assets/`, { headers: getHeaders(true) });
-    if (!res.ok) return [];
-    const data = await res.json();
-    return data.results || data;
+    try {
+      const res = await apiFetch(`${API_BASE_URL}/assets/`, { headers: getHeaders(true) });
+      if (!res.ok) return [];
+      const data = await res.json();
+      return data.results || data;
+    } catch {
+      return [];
+    }
   },
 
   async analyzePrintQuality(assetId: string, printableAreaId?: string): Promise<PrintAuditResult> {
-    const res = await fetch(`${API_BASE_URL}/assets/${assetId}/analyze-print/`, {
+    const res = await apiFetch(`${API_BASE_URL}/assets/${assetId}/analyze-print/`, {
       method: 'POST',
       headers: getHeaders(true),
       body: JSON.stringify({ printable_area_id: printableAreaId }),
@@ -633,10 +662,14 @@ export const assetApi = {
   },
 
   async deleteAsset(assetId: string): Promise<void> {
-    await fetch(`${API_BASE_URL}/assets/${assetId}/`, {
-      method: 'DELETE',
-      headers: getHeaders(true),
-    });
+    try {
+      await apiFetch(`${API_BASE_URL}/assets/${assetId}/`, {
+        method: 'DELETE',
+        headers: getHeaders(true),
+      });
+    } catch {
+      // Offline fallback
+    }
   },
 };
 
@@ -650,7 +683,7 @@ export const designApi = {
     template_id?: string;
     surfaces_data?: any[];
   }): Promise<BackendDesign> {
-    const res = await fetch(`${API_BASE_URL}/designs/`, {
+    const res = await apiFetch(`${API_BASE_URL}/designs/`, {
       method: 'POST',
       headers: getHeaders(true),
       body: JSON.stringify(data),
@@ -663,20 +696,24 @@ export const designApi = {
   },
 
   async listDesigns(): Promise<BackendDesign[]> {
-    const res = await fetch(`${API_BASE_URL}/designs/`, { headers: getHeaders(true) });
-    if (!res.ok) return [];
-    const data = await res.json();
-    return data.results || data;
+    try {
+      const res = await apiFetch(`${API_BASE_URL}/designs/`, { headers: getHeaders(true) });
+      if (!res.ok) return [];
+      const data = await res.json();
+      return data.results || data;
+    } catch {
+      return [];
+    }
   },
 
   async getDesign(designId: string): Promise<BackendDesign> {
-    const res = await fetch(`${API_BASE_URL}/designs/${designId}/`, { headers: getHeaders(true) });
+    const res = await apiFetch(`${API_BASE_URL}/designs/${designId}/`, { headers: getHeaders(true) });
     if (!res.ok) throw new Error('Failed to fetch design');
     return await res.json();
   },
 
   async deleteDesign(designId: string): Promise<void> {
-    const res = await fetch(`${API_BASE_URL}/designs/${designId}/`, { 
+    const res = await apiFetch(`${API_BASE_URL}/designs/${designId}/`, { 
       method: 'DELETE',
       headers: getHeaders(true) 
     });
@@ -684,13 +721,13 @@ export const designApi = {
   },
 
   async getCanonicalSnapshot(designId: string): Promise<any> {
-    const res = await fetch(`${API_BASE_URL}/designs/${designId}/canonical/`, { headers: getHeaders(true) });
+    const res = await apiFetch(`${API_BASE_URL}/designs/${designId}/canonical/`, { headers: getHeaders(true) });
     if (!res.ok) throw new Error('Failed to fetch canonical design JSON');
     return await res.json();
   },
 
   async addLayer(surfaceId: string, layerData: any): Promise<BackendDesignLayer> {
-    const res = await fetch(`${API_BASE_URL}/design-surfaces/${surfaceId}/layers/`, {
+    const res = await apiFetch(`${API_BASE_URL}/design-surfaces/${surfaceId}/layers/`, {
       method: 'POST',
       headers: getHeaders(true),
       body: JSON.stringify(layerData),
@@ -703,7 +740,7 @@ export const designApi = {
   },
 
   async updateLayer(layerId: string, layerData: Partial<BackendDesignLayer>): Promise<BackendDesignLayer> {
-    const res = await fetch(`${API_BASE_URL}/design-layers/${layerId}/`, {
+    const res = await apiFetch(`${API_BASE_URL}/design-layers/${layerId}/`, {
       method: 'PATCH',
       headers: getHeaders(true),
       body: JSON.stringify(layerData),
@@ -713,14 +750,18 @@ export const designApi = {
   },
 
   async deleteLayer(layerId: string): Promise<void> {
-    await fetch(`${API_BASE_URL}/design-layers/${layerId}/`, {
-      method: 'DELETE',
-      headers: getHeaders(true),
-    });
+    try {
+      await apiFetch(`${API_BASE_URL}/design-layers/${layerId}/`, {
+        method: 'DELETE',
+        headers: getHeaders(true),
+      });
+    } catch {
+      // Offline fallback
+    }
   },
 
   async createVersion(designId: string): Promise<any> {
-    const res = await fetch(`${API_BASE_URL}/designs/${designId}/versions/`, {
+    const res = await apiFetch(`${API_BASE_URL}/designs/${designId}/versions/`, {
       method: 'POST',
       headers: getHeaders(true),
     });
@@ -729,7 +770,7 @@ export const designApi = {
   },
 
   async restoreVersion(designId: string, versionNumber: number): Promise<BackendDesign> {
-    const res = await fetch(`${API_BASE_URL}/designs/${designId}/versions/${versionNumber}/restore/`, {
+    const res = await apiFetch(`${API_BASE_URL}/designs/${designId}/versions/${versionNumber}/restore/`, {
       method: 'POST',
       headers: getHeaders(true),
     });
@@ -744,7 +785,7 @@ export const designApi = {
 export const aiApi = {
   async listModels(): Promise<AIModel[]> {
     try {
-      const res = await fetch(`${API_BASE_URL}/ai/models/`, { headers: getHeaders() });
+      const res = await apiFetch(`${API_BASE_URL}/ai/models/`, { headers: getHeaders() });
       if (!res.ok) return [];
       const data = await res.json();
       return data.results || data;
@@ -760,7 +801,7 @@ export const aiApi = {
     input_asset_ids?: string[];
     parameters?: Record<string, any>;
   }): Promise<AIJob> {
-    const res = await fetch(`${API_BASE_URL}/ai/jobs/`, {
+    const res = await apiFetch(`${API_BASE_URL}/ai/jobs/`, {
       method: 'POST',
       headers: getHeaders(true),
       body: JSON.stringify(data),
@@ -770,13 +811,13 @@ export const aiApi = {
   },
 
   async getJobStatus(jobId: string): Promise<AIJob> {
-    const res = await fetch(`${API_BASE_URL}/ai/jobs/${jobId}/`, { headers: getHeaders(true) });
+    const res = await apiFetch(`${API_BASE_URL}/ai/jobs/${jobId}/`, { headers: getHeaders(true) });
     if (!res.ok) throw new Error('Failed to fetch job status');
     return await res.json();
   },
 
   async cancelJob(jobId: string): Promise<AIJob> {
-    const res = await fetch(`${API_BASE_URL}/ai/jobs/${jobId}/cancel/`, {
+    const res = await apiFetch(`${API_BASE_URL}/ai/jobs/${jobId}/cancel/`, {
       method: 'POST',
       headers: getHeaders(true),
     });
@@ -793,7 +834,7 @@ export const aiApi = {
     input_asset_id?: string;
     model_id?: string;
   }): Promise<AIGeneration> {
-    const res = await fetch(`${API_BASE_URL}/ai/generations/`, {
+    const res = await apiFetch(`${API_BASE_URL}/ai/generations/`, {
       method: 'POST',
       headers: getHeaders(true),
       body: JSON.stringify(data),
@@ -806,14 +847,18 @@ export const aiApi = {
   },
 
   async listGenerations(): Promise<AIGeneration[]> {
-    const res = await fetch(`${API_BASE_URL}/ai/generations/`, { headers: getHeaders(true) });
-    if (!res.ok) return [];
-    const data = await res.json();
-    return data.results || data;
+    try {
+      const res = await apiFetch(`${API_BASE_URL}/ai/generations/`, { headers: getHeaders(true) });
+      if (!res.ok) return [];
+      const data = await res.json();
+      return data.results || data;
+    } catch {
+      return [];
+    }
   },
 
   async createVariation(generationId: string): Promise<AIGeneration> {
-    const res = await fetch(`${API_BASE_URL}/ai/generations/${generationId}/variations/`, {
+    const res = await apiFetch(`${API_BASE_URL}/ai/generations/${generationId}/variations/`, {
       method: 'POST',
       headers: getHeaders(true),
     });
@@ -829,7 +874,7 @@ export const aiApi = {
     width?: number;
     height?: number;
   }): Promise<{ message: string; design_id: string; surface_id: string; layer_id: string }> {
-    const res = await fetch(`${API_BASE_URL}/ai/generations/${generationId}/add-to-design/`, {
+    const res = await apiFetch(`${API_BASE_URL}/ai/generations/${generationId}/add-to-design/`, {
       method: 'POST',
       headers: getHeaders(true),
       body: JSON.stringify(data),
@@ -906,7 +951,7 @@ export const visualizationApi = {
     design_id?: string;
     artwork_url?: string;
   }) => {
-    const res = await fetch(`${API_BASE_URL}/visualization/generate-mockup/`, {
+    const res = await apiFetch(`${API_BASE_URL}/visualization/generate-mockup/`, {
       method: 'POST',
       headers: getHeaders(true),
       body: JSON.stringify(data),
@@ -925,7 +970,7 @@ export const orderApi = {
     billing_address?: Record<string, any>;
     shipping_fee?: number;
   }) => {
-    const res = await fetch(`${API_BASE_URL}/orders/checkout/`, {
+    const res = await apiFetch(`${API_BASE_URL}/orders/checkout/`, {
       method: 'POST',
       headers: getHeaders(true),
       body: JSON.stringify(payload),
@@ -938,20 +983,28 @@ export const orderApi = {
   },
 
   getOrders: async () => {
-    const res = await fetch(`${API_BASE_URL}/orders/`, {
-      headers: getHeaders(true),
-    });
-    if (!res.ok) return [];
-    const data = await res.json();
-    return data.results || data;
+    try {
+      const res = await apiFetch(`${API_BASE_URL}/orders/`, {
+        headers: getHeaders(true),
+      });
+      if (!res.ok) return [];
+      const data = await res.json();
+      return data.results || data;
+    } catch {
+      return [];
+    }
   },
 
   getOrderMetrics: async () => {
-    const res = await fetch(`${API_BASE_URL}/orders/dashboard-metrics/`, {
-      headers: getHeaders(true),
-    });
-    if (!res.ok) return null;
-    return await res.json();
+    try {
+      const res = await apiFetch(`${API_BASE_URL}/orders/dashboard-metrics/`, {
+        headers: getHeaders(true),
+      });
+      if (!res.ok) return null;
+      return await res.json();
+    } catch {
+      return null;
+    }
   },
 };
 
@@ -960,7 +1013,7 @@ export const orderApi = {
 // ==========================================
 export const paymentApi = {
   createIntent: async (orderId: string, provider: string = 'mock', idempotencyKey?: string) => {
-    const res = await fetch(`${API_BASE_URL}/payments/create-intent/`, {
+    const res = await apiFetch(`${API_BASE_URL}/payments/create-intent/`, {
       method: 'POST',
       headers: getHeaders(true),
       body: JSON.stringify({
@@ -974,7 +1027,7 @@ export const paymentApi = {
   },
 
   confirmPayment: async (paymentId: string, payload?: Record<string, any>) => {
-    const res = await fetch(`${API_BASE_URL}/payments/confirm/`, {
+    const res = await apiFetch(`${API_BASE_URL}/payments/confirm/`, {
       method: 'POST',
       headers: getHeaders(true),
       body: JSON.stringify({
@@ -992,16 +1045,20 @@ export const paymentApi = {
 // ==========================================
 export const shippingApi = {
   getShippingMethods: async () => {
-    const res = await fetch(`${API_BASE_URL}/shipping-methods/`, {
-      headers: getHeaders(),
-    });
-    if (!res.ok) return [];
-    const data = await res.json();
-    return data.results || data;
+    try {
+      const res = await apiFetch(`${API_BASE_URL}/shipping-methods/`, {
+        headers: getHeaders(),
+      });
+      if (!res.ok) return [];
+      const data = await res.json();
+      return data.results || data;
+    } catch {
+      return [];
+    }
   },
 
   createShipment: async (orderId: string, methodCode: string = 'standard') => {
-    const res = await fetch(`${API_BASE_URL}/shipments/create-shipment/`, {
+    const res = await apiFetch(`${API_BASE_URL}/shipments/create-shipment/`, {
       method: 'POST',
       headers: getHeaders(true),
       body: JSON.stringify({

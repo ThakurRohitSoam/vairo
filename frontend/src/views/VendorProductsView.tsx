@@ -96,9 +96,11 @@ export const VendorProductsView: React.FC<{ setWorkspace?: (ws: any) => void }> 
   useEffect(() => {
     loadProducts();
 
-    // WebSocket for Real-time Dashboard Sync
+    // Optional WebSocket for Real-time Dashboard Sync when a backend WS URL is configured
+    const wsUrl = (import.meta as any).env?.VITE_WS_URL;
+    if (!wsUrl) return;
     try {
-      const ws = new WebSocket('ws://localhost:8000/ws/dashboard-metrics/');
+      const ws = new WebSocket(wsUrl);
       ws.onmessage = (event) => {
         const data = JSON.parse(event.data);
         if (data.type === 'metrics_update' && data.message.event === 'product_added') {
@@ -106,7 +108,7 @@ export const VendorProductsView: React.FC<{ setWorkspace?: (ws: any) => void }> 
         }
       };
       return () => ws.close();
-    } catch (e) {
+    } catch {
       // Ignore WS errors if backend is not running
     }
   }, []);
