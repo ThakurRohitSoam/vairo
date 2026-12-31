@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
-import { CustomerWorkspace, AuthUser, ProductItem, CartItem } from './types';
-import { PRODUCTS_CATALOG, DEFAULT_BLANK_PRODUCT, BRAND_ASSETS, INITIAL_CART_ITEMS } from './data/mockData';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { CustomerWorkspace, AuthUser, ProductItem, CartItem, DesignLayer } from './types';
+import { PRODUCTS_CATALOG, DEFAULT_BLANK_PRODUCT, BRAND_ASSETS } from './data/mockData';
 import { Header } from './components/Header';
 import { Sidebar } from './components/Sidebar';
 import { CartModal } from './components/CartModal';
@@ -18,11 +18,61 @@ import { SavedDesignsView } from './views/SavedDesignsView';
 import { CustomerOrdersView } from './views/CustomerOrdersView';
 import { ProfileView } from './views/ProfileView';
 import { cartApi, designApi, fetchProductsApi } from './services/api';
+import { composeSurfaceCanvas } from './components/three/designComposer';
+import {
+  GarmentMaterialType,
+  PrintTechniqueType,
+  resolveModelManifest,
+} from './components/three/productModels';
 
 interface CustomerAppProps {
   user: AuthUser;
   onLogout: () => void;
 }
+
+export type DesignSurfacesState = Record<string, DesignLayer[]>;
+
+const buildInitialSurfaces = (artworkUrl: string, title: string): DesignSurfacesState => ({
+  Front: [
+    {
+      id: 'layer-art-1',
+      type: 'image',
+      name: title || 'Main Artwork',
+      content: artworkUrl,
+      x: 50,
+      y: 44,
+      width: 170,
+      height: 170,
+      rotation: 0,
+      scale: 1,
+      opacity: 100,
+      isVisible: true,
+      isLocked: false,
+      zIndex: 1,
+    },
+    {
+      id: 'layer-text-1',
+      type: 'text',
+      name: 'Studio Label',
+      content: 'VAIRO STUDIO',
+      x: 50,
+      y: 78,
+      width: 180,
+      height: 32,
+      rotation: 0,
+      scale: 1,
+      opacity: 95,
+      color: '#4cd7f6',
+      fontSize: 15,
+      fontFamily: 'JetBrains Mono',
+      letterSpacing: 3,
+      isVisible: true,
+      isLocked: false,
+      zIndex: 2,
+    },
+  ],
+  Back: [],
+});
 
 export const CustomerApp: React.FC<CustomerAppProps> = ({ user, onLogout }) => {
   const [currentUser, setCurrentUser] = useState<AuthUser>(user);
@@ -32,42 +82,93 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({ user, onLogout }) => {
   const [selectedProduct, setSelectedProduct] = useState<ProductItem>(DEFAULT_BLANK_PRODUCT);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
-  // Fetch backend products on mount and update selectedProduct if products are available
+  // Shared live design state bridging Design Studio ↔ 3D Preview ↔ AI Studio
+  const [activeDesignTitle, setActiveDesignTitle] = useState<string>('Cyber Prismatic Tiger');
+  const [activeArtworkUrl, setActiveArtworkUrl] = useState<string>(BRAND_ASSETS.activeArtwork);
+  const [designSurfaces, setDesignSurfaces] = useState<DesignSurfacesState>(() =>
+    buildInitialSurfaces(BRAND_ASSETS.activeArtwork, 'Cyber Prismatic Tiger')
+  );
+  const [garmentColorHex, setGarmentColorHex] = useState<string>(
+    DEFAULT_BLANK_PRODUCT.colors?.[0]?.hex || '#111827'
+  );
+  const [garmentMaterial, setGarmentMaterial] = useState<GarmentMaterialType>(
+    resolveModelManifest(DEFAULT_BLANK_PRODUCT).defaultMaterial
+  );
+  const [printTechnique, setPrintTechnique] = useState<PrintTechniqueType>('dtg');
+
+  // Offscreen canvases composed once and reused across both 2D studio & 3D Lab
+  const frontCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const backCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [textureRevision, setTextureRevision] = useState<number>(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!frontCanvasRef.current) frontCanvasRef.current = document.createElement('canvas');
+    if (!backCanvasRef.current) backCanvasRef.current = document.createElement('canvas');
+
+    const frontLayers = designSurfaces.Front || [];
+    const backLayers = designSurfaces.Back || [];
+
+    Promise.all([
+      composeSurfaceCanvas(frontLayers, frontCanvasRef.current, {
+        width: 1024,
+        height: 1280,
+        transparent: true,
+      }),
+      composeSurfaceCanvas(backLayers, backCanvasRef.current, {
+        width: 1024,
+        height: 1280,
+        transparent: true,
+      }),
+    ]).then(() => {
+      if (!cancelled) {
+        setTextureRevision((r) => r + 1);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [designSurfaces]);
+
+  const handleSelectProduct = useCallback((product: ProductItem) => {
+    setSelectedProduct(product);
+    setGarmentMaterial(resolveModelManifest(product).defaultMaterial);
+    if (product.colors && product.colors.length > 0) {
+      setGarmentColorHex(product.colors[0].hex);
+    }
+  }, []);
+
+  // Fetch backend products on mount and update selectedProduct if available
   useEffect(() => {
     async function loadBackendProducts() {
       try {
         const prods = await fetchProductsApi();
         if (Array.isArray(prods) && prods.length > 0) {
-          setSelectedProduct(prods[0]);
+          handleSelectProduct(prods[0]);
         }
       } catch (err) {
         console.warn('Failed to load products from API on CustomerApp mount:', err);
       }
     }
     loadBackendProducts();
-  }, []);
-
-  // Active design title and artwork across 2D, AI Studio, and 3D Lab
-  const [activeDesignTitle, setActiveDesignTitle] = useState<string>('Cyber Prismatic Tiger');
-  const [activeArtworkUrl, setActiveArtworkUrl] = useState<string>(BRAND_ASSETS.activeArtwork);
+  }, [handleSelectProduct]);
 
   // Audit score for print quality (used by Header and PrintReadyModal)
-  const [auditScore, setAuditScore] = useState<number>(0);
+  const [auditScore] = useState<number>(0);
   const [savedCount, setSavedCount] = useState<number>(0);
 
-  // Load backend designs count
   useEffect(() => {
     async function loadSavedCount() {
       try {
         const designs = await designApi.listDesigns();
         setSavedCount(designs.length);
-      } catch (err) {
-        console.warn('Failed to fetch designs count:', err);
+      } catch {
+        // ignore if offline / signed out
       }
     }
     loadSavedCount();
-  }, [currentWorkspace]); // refresh when navigating around
-
+  }, [currentWorkspace]);
 
   // Cart Management
   const [cartItems, setCartItems] = useState<CartItem[]>([]);
@@ -80,7 +181,6 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({ user, onLogout }) => {
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
 
-  // Hydrate cart from Django PostgreSQL backend on mount
   useEffect(() => {
     async function loadCart() {
       try {
@@ -99,21 +199,20 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({ user, onLogout }) => {
             variantSize: item.size || 'M',
             quantity: item.quantity,
             unitPrice: Number(item.unit_price) || 24.99,
-            printFee: Number(item.customization_price || item.print_fee) || 5.00,
+            printFee: Number(item.customization_price || item.print_fee) || 5.0,
             thumbnailUrl: item.thumbnail_url || BRAND_ASSETS.activeArtwork,
             customThumbnailUrl: item.thumbnail_url || BRAND_ASSETS.activeArtwork,
-            platenSize: item.metadata?.platenSize || 'Standard'
+            platenSize: item.metadata?.platenSize || 'Standard',
           }));
           setCartItems(mappedItems);
         }
-      } catch (err) {
-        console.warn('Backend cart hydration fallback to default local state:', err);
+      } catch {
+        // ignore when offline
       }
     }
     loadCart();
   }, []);
 
-  // Cart handlers
   const handleAddToCart = async (
     product: ProductItem,
     colorName: string,
@@ -128,11 +227,11 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({ user, onLogout }) => {
         quantity: 1,
         options: {
           color: colorName,
-          colorHex: colorHex,
-          size: size,
+          colorHex,
+          size,
           designTitle: designTitle || activeDesignTitle,
-          thumbnailUrl: thumbnail
-        }
+          thumbnailUrl: thumbnail,
+        },
       });
       if (backendCart && Array.isArray(backendCart.items)) {
         const mappedItems: CartItem[] = backendCart.items.map((item: any) => ({
@@ -151,20 +250,19 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({ user, onLogout }) => {
           printFee: Number(item.customization_price || item.print_fee) || product.printPrice,
           thumbnailUrl: item.thumbnail_url || thumbnail,
           customThumbnailUrl: item.thumbnail_url || thumbnail,
-          platenSize: product.printArea
+          platenSize: product.printArea,
         }));
         setCartItems(mappedItems);
       }
-    } catch (err) {
-      console.warn('Backend add item fallback:', err);
+    } catch {
       const newItem: CartItem = {
         id: `cart-${Date.now()}`,
         productId: product.id,
         productName: product.name,
         designTitle: designTitle || activeDesignTitle,
         color: colorName,
-        colorHex: colorHex,
-        size: size,
+        colorHex,
+        size,
         variantColor: colorName,
         variantHex: colorHex,
         variantSize: size,
@@ -175,7 +273,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({ user, onLogout }) => {
         customThumbnailUrl: thumbnail,
         platenSize: product.printArea,
       };
-      setCartItems(prev => [newItem, ...prev]);
+      setCartItems((prev) => [newItem, ...prev]);
     }
     setIsCartOpen(true);
   };
@@ -184,23 +282,27 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({ user, onLogout }) => {
     try {
       const backendCart = await cartApi.updateQuantity(id, newQty);
       if (backendCart && Array.isArray(backendCart.items)) {
-        setCartItems(prev => prev.map(item => {
-          const match = backendCart.items.find((bi: any) => bi.id === id);
-          return match ? { ...item, quantity: match.quantity } : item;
-        }));
+        setCartItems((prev) =>
+          prev.map((item) => {
+            const match = backendCart.items.find((bi: any) => bi.id === id);
+            return match ? { ...item, quantity: match.quantity } : item;
+          })
+        );
       }
-    } catch (err) {
-      setCartItems(prev => prev.map(item => item.id === id ? { ...item, quantity: Math.max(1, newQty) } : item));
+    } catch {
+      setCartItems((prev) =>
+        prev.map((item) => (item.id === id ? { ...item, quantity: Math.max(1, newQty) } : item))
+      );
     }
   };
 
   const handleRemoveFromCart = async (id: string) => {
     try {
       await cartApi.removeItem(id);
-    } catch (err) {
-      console.warn('Backend remove item error:', err);
+    } catch {
+      // ignore offline
     }
-    setCartItems(prev => prev.filter(item => item.id !== id));
+    setCartItems((prev) => prev.filter((item) => item.id !== id));
   };
 
   const handleProceedToCheckout = () => {
@@ -208,22 +310,50 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({ user, onLogout }) => {
     setIsCheckoutOpen(true);
   };
 
-  // After order placed: clear cart, close checkout — do NOT redirect to vendor hub
   const handleOrderPlaced = async (_orderId: string) => {
     try {
       await cartApi.clearCart();
-    } catch (err) {
-      console.warn('Backend clear cart error:', err);
+    } catch {
+      // ignore offline
     }
     setCartItems([]);
     setIsCheckoutOpen(false);
   };
 
-  // Artwork transfer between AI Studio / Catalog → Customization Studio
-  const handleApplyArtwork = (url: string, title: string) => {
+  // Artwork transfer between AI Studio / Saved Designs → Design Studio & 3D Preview
+  const handleApplyArtwork = useCallback((url: string, title: string) => {
     setActiveArtworkUrl(url);
     setActiveDesignTitle(title);
-  };
+    if (!url) return;
+    setDesignSurfaces((prev) => {
+      const existingFront = prev.Front || [];
+      const newLayer: DesignLayer = {
+        id: `layer-art-${Date.now()}`,
+        type: 'image',
+        name: (title || 'Artwork').slice(0, 24),
+        content: url,
+        x: 50,
+        y: 44,
+        width: 170,
+        height: 170,
+        rotation: 0,
+        scale: 1,
+        opacity: 100,
+        isVisible: true,
+        isLocked: false,
+        zIndex: existingFront.length + 1,
+      };
+      // Replace primary default artwork if only initial layers exist, otherwise append
+      const hasOnlyDefault =
+        existingFront.length <= 2 && existingFront.some((l) => l.id === 'layer-art-1');
+      return {
+        ...prev,
+        Front: hasOnlyDefault
+          ? existingFront.map((l) => (l.id === 'layer-art-1' ? { ...l, name: title || l.name, content: url } : l))
+          : [...existingFront, newLayer],
+      };
+    });
+  }, []);
 
   const cartCount = cartItems.reduce((acc, item) => acc + (item.quantity || 1), 0);
 
@@ -232,7 +362,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({ user, onLogout }) => {
   };
 
   return (
-    <div className="flex h-[100dvh] w-full overflow-hidden bg-slate-50 text-slate-900 font-sans select-none antialiased">
+    <div className="flex h-[100dvh] w-full overflow-hidden bg-surface-container-low text-on-surface font-sans antialiased">
       {/* 1. SIDEBAR NAVIGATION */}
       <Sidebar
         currentWorkspace={currentWorkspace}
@@ -250,7 +380,6 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({ user, onLogout }) => {
 
       {/* 2. MAIN APPLICATION CONTENT AREA */}
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
-        {/* Global Top Header */}
         <Header
           currentWorkspace={currentWorkspace}
           setWorkspace={(ws) => setCurrentWorkspace(ws as CustomerWorkspace)}
@@ -267,12 +396,11 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({ user, onLogout }) => {
           onToggleSidebar={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
         />
 
-        {/* Dynamic Workspace Router */}
-        <main className="flex-1 flex overflow-hidden relative">
+        <main className="flex-1 flex overflow-hidden relative min-h-0">
           <ErrorBoundary>
             {currentWorkspace === 'explore-store' && (
               <CatalogView
-                onSelectProduct={setSelectedProduct}
+                onSelectProduct={handleSelectProduct}
                 setWorkspace={handleSetWorkspace}
               />
             )}
@@ -283,7 +411,21 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({ user, onLogout }) => {
                 setWorkspace={handleSetWorkspace}
                 onAddToCart={handleAddToCart}
                 onOpenPrintReadyModal={() => setIsPrintReadyModalOpen(true)}
-                onSelectProduct={setSelectedProduct}
+                onSelectProduct={handleSelectProduct}
+                designSurfaces={designSurfaces}
+                onChangeDesignSurfaces={setDesignSurfaces}
+                frontCanvas={frontCanvasRef.current}
+                backCanvas={backCanvasRef.current}
+                textureRevision={textureRevision}
+                selectedColorHex={garmentColorHex}
+                onChangeColorHex={setGarmentColorHex}
+                selectedMaterial={garmentMaterial}
+                onChangeMaterial={setGarmentMaterial}
+                selectedPrintTechnique={printTechnique}
+                onChangePrintTechnique={setPrintTechnique}
+                activeDesignTitle={activeDesignTitle}
+                onChangeDesignTitle={setActiveDesignTitle}
+                onDesignSaved={() => setSavedCount((c) => c + 1)}
               />
             )}
 
@@ -302,22 +444,30 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({ user, onLogout }) => {
                 onOpenShareModal={() => setIsShareModalOpen(true)}
                 activeDesignTitle={activeDesignTitle}
                 activeArtworkUrl={activeArtworkUrl}
+                frontCanvas={frontCanvasRef.current}
+                backCanvas={backCanvasRef.current}
+                textureRevision={textureRevision}
+                selectedColorHex={garmentColorHex}
+                onChangeColorHex={setGarmentColorHex}
+                selectedMaterial={garmentMaterial}
+                onChangeMaterial={setGarmentMaterial}
+                selectedPrintTechnique={printTechnique}
+                onChangePrintTechnique={setPrintTechnique}
               />
             )}
 
             {currentWorkspace === 'saved-designs' && (
               <SavedDesignsView
                 setWorkspace={handleSetWorkspace}
-                onSelectProduct={setSelectedProduct}
+                onSelectProduct={handleSelectProduct}
                 onApplyArtworkToStudio={handleApplyArtwork}
                 onOpenShareModal={() => setIsShareModalOpen(true)}
               />
             )}
 
-            {currentWorkspace === 'customer-orders' && (
-            <CustomerOrdersView />
-          )}
-          {currentWorkspace === 'profile' && (
+            {currentWorkspace === 'customer-orders' && <CustomerOrdersView />}
+
+            {currentWorkspace === 'profile' && (
               <ProfileView
                 user={currentUser}
                 onUpdateUser={setCurrentUser}
@@ -337,8 +487,8 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({ user, onLogout }) => {
         onRemoveItem={handleRemoveFromCart}
         onCheckout={handleProceedToCheckout}
         onOpenStudioItem={(productId) => {
-          const found = PRODUCTS_CATALOG.find(p => p.id === productId);
-          if (found) setSelectedProduct(found);
+          const found = PRODUCTS_CATALOG.find((p) => p.id === productId);
+          if (found) handleSelectProduct(found);
           setCurrentWorkspace('customization-studio');
           setIsCartOpen(false);
         }}
@@ -354,9 +504,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({ user, onLogout }) => {
       <PrintReadyModal
         isOpen={isPrintReadyModalOpen}
         onClose={() => setIsPrintReadyModalOpen(false)}
-        onApplyOptimization={() => {
-          // Optimization acknowledged — score update would come from backend
-        }}
+        onApplyOptimization={() => {}}
         currentScore={auditScore}
       />
 
@@ -364,21 +512,18 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({ user, onLogout }) => {
         isOpen={isSearchModalOpen}
         onClose={() => setIsSearchModalOpen(false)}
         onSelectProduct={(productId) => {
-          const found = PRODUCTS_CATALOG.find(p => p.id === productId);
-          if (found) setSelectedProduct(found);
+          const found = PRODUCTS_CATALOG.find((p) => p.id === productId);
+          if (found) handleSelectProduct(found);
           setCurrentWorkspace('customization-studio');
           setIsSearchModalOpen(false);
         }}
         onSelectPrompt={(prompt) => {
-          // Pass prompt to AI Studio when navigating there
           setActiveDesignTitle(prompt);
           setCurrentWorkspace('ai-studio');
           setIsSearchModalOpen(false);
         }}
         onSelectWorkspace={(ws) => {
-          // Only allow customer workspaces
-          const customerWs = ws as CustomerWorkspace;
-          setCurrentWorkspace(customerWs);
+          setCurrentWorkspace(ws as CustomerWorkspace);
           setIsSearchModalOpen(false);
         }}
       />

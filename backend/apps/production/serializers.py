@@ -15,7 +15,7 @@ class ProductionFileSerializer(serializers.ModelSerializer):
 class ProductionJobSerializer(serializers.ModelSerializer):
     files = ProductionFileSerializer(many=True, read_only=True)
     order_number = serializers.CharField(source='order.order_number', read_only=True)
-    product_name = serializers.CharField(source='product.title', read_only=True)
+    product_name = serializers.CharField(source='product.name', read_only=True, default='')
 
     class Meta:
         model = ProductionJob

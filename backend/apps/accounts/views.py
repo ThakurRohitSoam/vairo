@@ -1,4 +1,4 @@
-import random
+import secrets
 from datetime import timedelta
 from django.utils import timezone
 from django.core.mail import send_mail
@@ -45,8 +45,8 @@ def request_otp_view(request):
             status=status.HTTP_400_BAD_REQUEST
         )
 
-    # Generate 6-digit numeric OTP code
-    otp_code = f"{random.randint(100000, 999999)}"
+    # Generate 6-digit numeric OTP code using CSPRNG
+    otp_code = f"{secrets.randbelow(900000) + 100000}"
     expires_at = timezone.now() + timedelta(minutes=10)
 
     # Invalidate previous unverified OTPs for this email
@@ -82,11 +82,13 @@ def request_otp_view(request):
         # Log email sending failure if SMTP fails in local non-docker dev environment
         print(f"[OTP Mailer Warning] Could not send email via SMTP to {email}: {exc}")
 
-    return Response({
+    payload = {
         "message": f"Verification code sent to {email}. Check Mailpit at http://localhost:8025",
         "email": email,
-        "otp_debug": otp_code  # Expose for dev/testing ease
-    }, status=status.HTTP_200_OK)
+    }
+    if settings.DEBUG:
+        payload["otp_debug"] = otp_code
+    return Response(payload, status=status.HTTP_200_OK)
 
 
 @api_view(['POST'])
@@ -284,8 +286,8 @@ def request_password_reset_otp_view(request):
 
     email = serializer.validated_data['email']
 
-    # Generate 6-digit numeric OTP code
-    otp_code = f"{random.randint(100000, 999999)}"
+    # Generate 6-digit numeric OTP code using CSPRNG
+    otp_code = f"{secrets.randbelow(900000) + 100000}"
     expires_at = timezone.now() + timedelta(minutes=10)
 
     # Invalidate previous unverified OTPs for this email for password reset
@@ -320,11 +322,13 @@ def request_password_reset_otp_view(request):
     except Exception as exc:
         print(f"[OTP Mailer Warning] Could not send email via SMTP to {email}: {exc}")
 
-    return Response({
+    payload = {
         "message": f"Verification code sent to {email}. Check Mailpit at http://localhost:8025",
         "email": email,
-        "otp_debug": otp_code
-    }, status=status.HTTP_200_OK)
+    }
+    if settings.DEBUG:
+        payload["otp_debug"] = otp_code
+    return Response(payload, status=status.HTTP_200_OK)
 
 
 @api_view(['POST'])

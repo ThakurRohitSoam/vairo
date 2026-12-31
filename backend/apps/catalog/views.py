@@ -64,6 +64,27 @@ class ProductViewSet(viewsets.ModelViewSet):
     ordering_fields = ['base_price', 'rating', 'name', 'created_at', 'gsm']
     parser_classes = [JSONParser, MultiPartParser, FormParser]
 
+    def get_permissions(self):
+        if self.action in ('list', 'retrieve', 'check_pincode', 'preflight_check'):
+            return [AllowAny()]
+        return [permissions.IsAuthenticated()]
+
+    def _is_vendor_or_staff(self, user):
+        if not user or not user.is_authenticated:
+            return False
+        if user.is_staff or user.is_superuser:
+            return True
+        return (getattr(user, 'role', '') or '').lower() in {'vendor', 'staff', 'admin'}
+
+    def _ensure_vendor(self, user):
+        from .models import Vendor
+        vendor = user.vendor_profile.first() if hasattr(user, 'vendor_profile') else None
+        if not vendor:
+            profile = getattr(user, 'profile', None)
+            bname = (getattr(profile, 'business_name', '') or '').strip() or user.email.split('@')[0]
+            vendor = Vendor.objects.create(user=user, business_name=bname)
+        return vendor
+
     def get_queryset(self):
         queryset = Product.objects.filter(is_active=True, status=Product.Status.ACTIVE).prefetch_related('images', 'variants', 'category', 'reviews', 'vendor')
         category_slug = self.request.query_params.get('category', None)
@@ -148,8 +169,14 @@ class ProductViewSet(viewsets.ModelViewSet):
     def create(self, request, *args, **kwargs):
         from .models import ProductImage, Category
 
+        if not self._is_vendor_or_staff(request.user):
+            return Response(
+                {"detail": "Vendor or staff account required to create products."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
         data = request.data.copy()
-        
+
         # Ensure slug is generated if not provided
         if 'name' in data and not data.get('slug'):
             from django.utils.text import slugify
@@ -170,13 +197,7 @@ class ProductViewSet(viewsets.ModelViewSet):
 
         try:
             with transaction.atomic():
-                # Attach vendor profile if available
-                vendor = None
-                if request.user and request.user.is_authenticated and hasattr(request.user, 'vendor_profile'):
-                    vendor = request.user.vendor_profile.first()
-                if not vendor:
-                    from .models import Vendor
-                    vendor = Vendor.objects.first()
+                vendor = self._ensure_vendor(request.user)
 
                 # 1. Insert product details into DB and receive generated product_id
                 product = serializer.save(product_id=gen_product_id, slug=data.get('slug'), vendor=vendor)
@@ -242,3 +263,138 @@ class ProductViewSet(viewsets.ModelViewSet):
         
         headers = self.get_success_headers(response_serializer.data)
         return Response(response_serializer.data, status=status.HTTP_201_CREATED, headers=headers)
+
+    def update(self, request, *args, **kwargs):
+        instance = self.get_object()
+        if not self._is_vendor_or_staff(request.user):
+            return Response({"detail": "Vendor or staff account required."}, status=status.HTTP_403_FORBIDDEN)
+        if not (request.user.is_staff or request.user.is_superuser):
+            if instance.vendor and instance.vendor.user_id and instance.vendor.user_id != request.user.id:
+                return Response({"detail": "You do not own this product."}, status=status.HTTP_403_FORBIDDEN)
+        return super().update(request, *args, **kwargs)
+
+    def destroy(self, request, *args, **kwargs):
+        instance = self.get_object()
+        if not self._is_vendor_or_staff(request.user):
+            return Response({"detail": "Vendor or staff account required."}, status=status.HTTP_403_FORBIDDEN)
+        if not (request.user.is_staff or request.user.is_superuser):
+            if instance.vendor and instance.vendor.user_id and instance.vendor.user_id != request.user.id:
+                return Response({"detail": "You do not own this product."}, status=status.HTTP_403_FORBIDDEN)
+        return super().destroy(request, *args, **kwargs)
+
+
+from rest_framework.views import APIView
+from .models import VendorStorefront, VendorPayout, VendorPayoutStatus
+from .serializers import VendorStorefrontSerializer, VendorPayoutSerializer
+
+
+def _user_is_vendor_or_staff(user):
+    if not user or not user.is_authenticated:
+        return False
+    if user.is_staff or user.is_superuser:
+        return True
+    return (getattr(user, 'role', '') or '').lower() in {'vendor', 'staff', 'admin'}
+
+
+class VendorStorefrontView(APIView):
+    """
+    Retrieve or update the authenticated vendor's storefront profile and settlement details.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def _get_storefront(self, user):
+        profile = getattr(user, 'profile', None)
+        default_brand = (getattr(profile, 'business_name', '') or '').strip()
+        storefront, _ = VendorStorefront.objects.get_or_create(
+            user=user,
+            defaults={
+                'brand_name': default_brand,
+                'contact_email': user.email,
+                'bank_details': {
+                    'accountName': '',
+                    'accountNumber': '',
+                    'bankName': '',
+                    'ifscCode': '',
+                },
+            },
+        )
+        return storefront
+
+    def get(self, request):
+        if not _user_is_vendor_or_staff(request.user):
+            return Response(
+                {'detail': 'Vendor or staff account required.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        storefront = self._get_storefront(request.user)
+        return Response(VendorStorefrontSerializer(storefront).data)
+
+    def put(self, request):
+        return self._save(request, partial=False)
+
+    def patch(self, request):
+        return self._save(request, partial=True)
+
+    def _save(self, request, partial=True):
+        if not _user_is_vendor_or_staff(request.user):
+            return Response(
+                {'detail': 'Vendor or staff account required.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        storefront = self._get_storefront(request.user)
+        serializer = VendorStorefrontSerializer(storefront, data=request.data, partial=partial)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(serializer.data)
+
+
+class VendorFinancialsView(APIView):
+    """
+    List payout ledger entries for the authenticated vendor (or all entries for staff/admin).
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        if not _user_is_vendor_or_staff(request.user):
+            return Response(
+                {'detail': 'Vendor or staff account required.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        qs = VendorPayout.objects.filter(is_active=True)
+        if not (request.user.is_staff or request.user.is_superuser):
+            qs = qs.filter(vendor_user=request.user)
+        return Response(VendorPayoutSerializer(qs, many=True).data)
+
+
+class VendorRequestPayoutView(APIView):
+    """
+    Atomically move all SETTLED payout ledger items for the authenticated vendor to PROCESSING.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request):
+        if not _user_is_vendor_or_staff(request.user):
+            return Response(
+                {'detail': 'Vendor or staff account required.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        with transaction.atomic():
+            qs = VendorPayout.objects.select_for_update().filter(
+                is_active=True,
+                status=VendorPayoutStatus.SETTLED,
+            )
+            if not (request.user.is_staff or request.user.is_superuser):
+                qs = qs.filter(vendor_user=request.user)
+            payouts = list(qs)
+            from decimal import Decimal
+            total_requested = sum((p.net_payout for p in payouts), Decimal('0.00'))
+            count = qs.update(status=VendorPayoutStatus.PROCESSING)
+
+        return Response(
+            {
+                'count': count,
+                'totalRequested': float(total_requested),
+            },
+            status=status.HTTP_200_OK,
+        )
+

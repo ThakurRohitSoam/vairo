@@ -12,18 +12,34 @@ class Base64ImageField(serializers.ImageField):
     A Django REST framework field for handling image-uploads through raw post data.
     It uses base64 for encoding and decoding the contents of the file.
     """
+    ALLOWED_EXTS = {'png', 'jpg', 'jpeg', 'webp', 'gif'}
+
     def to_internal_value(self, data):
         if isinstance(data, str):
-            if data.startswith('data:image'):
-                # base64 encoded image - decode
-                format, imgstr = data.split(';base64,') 
-                ext = format.split('/')[-1]
-                id = uuid.uuid4()
-                data = ContentFile(base64.b64decode(imgstr), name=f'{id}.{ext}')
-            elif data.startswith('http') or data.startswith('/media'):
+            if data.startswith('data:image/'):
+                try:
+                    header, imgstr = data.split(';base64,', 1)
+                    ext = header.split('/')[-1].lower()
+                    if ext not in self.ALLOWED_EXTS:
+                        raise serializers.ValidationError("Unsupported image format.")
+                    decoded = base64.b64decode(imgstr)
+                    data = ContentFile(decoded, name=f'{uuid.uuid4()}.{ext}')
+                except serializers.ValidationError:
+                    raise
+                except Exception:
+                    raise serializers.ValidationError("Invalid base64 image payload.")
+            elif data.startswith('http://') or data.startswith('https://') or data.startswith('/media'):
                 # The client is just sending the existing URL back. Skip updating.
                 raise SkipField()
+            else:
+                raise serializers.ValidationError("Invalid avatar URL or image data.")
         return super(Base64ImageField, self).to_internal_value(data)
+
+
+PUBLIC_SIGNUP_ROLES = [
+    (User.Role.CUSTOMER, 'Customer'),
+    (User.Role.VENDOR, 'Vendor'),
+]
 
 
 
@@ -47,7 +63,7 @@ class UserSerializer(serializers.ModelSerializer):
 
 class RequestOTPSerializer(serializers.Serializer):
     email = serializers.EmailField()
-    role = serializers.ChoiceField(choices=User.Role.choices, default=User.Role.CUSTOMER)
+    role = serializers.ChoiceField(choices=PUBLIC_SIGNUP_ROLES, default=User.Role.CUSTOMER)
     is_login = serializers.BooleanField(default=False)
 
     def validate_email(self, value):
@@ -60,7 +76,7 @@ class VerifyOTPSerializer(serializers.Serializer):
     first_name = serializers.CharField(required=False, allow_blank=True, default='')
     last_name = serializers.CharField(required=False, allow_blank=True, default='')
     password = serializers.CharField(required=False, allow_blank=True, default='')
-    role = serializers.ChoiceField(choices=User.Role.choices, default=User.Role.CUSTOMER)
+    role = serializers.ChoiceField(choices=PUBLIC_SIGNUP_ROLES, default=User.Role.CUSTOMER)
     business_name = serializers.CharField(required=False, allow_blank=True, default='')
     is_login = serializers.BooleanField(default=False)
 
@@ -74,7 +90,7 @@ class RegisterSerializer(serializers.Serializer):
     password = serializers.CharField(write_only=True, min_length=8)
     first_name = serializers.CharField(required=False, allow_blank=True, default='')
     last_name = serializers.CharField(required=False, allow_blank=True, default='')
-    role = serializers.ChoiceField(choices=User.Role.choices, default=User.Role.CUSTOMER)
+    role = serializers.ChoiceField(choices=PUBLIC_SIGNUP_ROLES, default=User.Role.CUSTOMER)
     business_name = serializers.CharField(required=False, allow_blank=True, default='')
 
     def validate_email(self, value):

@@ -58,3 +58,20 @@ class ProductReviewAdmin(admin.ModelAdmin):
     list_display = ['product', 'user', 'rating', 'fit_feedback', 'is_verified_purchase', 'created_at']
     list_filter = ['rating', 'fit_feedback', 'is_verified_purchase']
     search_fields = ['product__name', 'user__email', 'review_text']
+
+
+from .models import VendorStorefront, VendorPayout
+
+
+@admin.register(VendorStorefront)
+class VendorStorefrontAdmin(admin.ModelAdmin):
+    list_display = ['brand_name', 'user', 'contact_email', 'dispatch_sla_hours', 'updated_at']
+    search_fields = ['brand_name', 'user__email', 'contact_email']
+
+
+@admin.register(VendorPayout)
+class VendorPayoutAdmin(admin.ModelAdmin):
+    list_display = ['order_number', 'vendor_user', 'gross_amount', 'platform_fee', 'net_payout', 'status', 'created_at']
+    list_filter = ['status']
+    search_fields = ['order_number', 'vendor_user__email']
+

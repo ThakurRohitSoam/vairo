@@ -1,7 +1,6 @@
-from rest_framework import viewsets, status
+from rest_framework import viewsets, status, permissions
 from rest_framework.decorators import action
 from rest_framework.response import Response
-from rest_framework.permissions import AllowAny
 from django.shortcuts import get_object_or_404
 from apps.orders.models import Order
 from .models import Payment
@@ -17,10 +16,24 @@ from .cod_engine import PaymentDecisionEngine
 class PaymentViewSet(viewsets.ReadOnlyModelViewSet):
     """
     API ViewSet for managing payment intents, confirmations, COD risk evaluation, and webhooks.
+    Strictly scoped to authenticated order owner (or staff/admin).
     """
-    queryset = Payment.objects.all()
+    queryset = Payment.objects.all().select_related('order')
     serializer_class = PaymentSerializer
-    permission_classes = [AllowAny]
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_permissions(self):
+        if self.action in ('evaluate_cod', 'webhook'):
+            return [permissions.AllowAny()]
+        return [permissions.IsAuthenticated()]
+
+    def get_queryset(self):
+        user = self.request.user
+        if not user or not user.is_authenticated:
+            return Payment.objects.none()
+        if user.is_staff or user.is_superuser:
+            return self.queryset
+        return self.queryset.filter(order__user=user)
 
     @action(detail=False, methods=['post'], url_path='create-intent')
     def create_intent(self, request):
@@ -28,7 +41,8 @@ class PaymentViewSet(viewsets.ReadOnlyModelViewSet):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        order = get_object_or_404(Order, id=data['order_id'])
+        order_qs = Order.objects.all() if (request.user.is_staff or request.user.is_superuser) else Order.objects.filter(user=request.user)
+        order = get_object_or_404(order_qs, id=data['order_id'])
         payment = PaymentService.create_intent(
             order=order,
             provider_name=data.get('provider', 'mock'),
@@ -42,7 +56,8 @@ class PaymentViewSet(viewsets.ReadOnlyModelViewSet):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        payment = get_object_or_404(Payment, id=data['payment_id'])
+        payment_qs = self.get_queryset()
+        payment = get_object_or_404(payment_qs, id=data['payment_id'])
         confirmed = PaymentService.confirm_payment(payment, payload=data.get('payload', {}))
         return Response(PaymentSerializer(confirmed).data, status=status.HTTP_200_OK)
 

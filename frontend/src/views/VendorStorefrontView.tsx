@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Store, Image, ShieldCheck, MapPin, Clock, CreditCard, Save, CheckCircle2, Upload } from 'lucide-react';
 import { VendorStorefrontProfile } from '../types';
+import { vendorApi } from '../services/api';
 
 export const VendorStorefrontView: React.FC = () => {
   const [profile, setProfile] = useState<VendorStorefrontProfile | null>(null);
@@ -8,10 +9,22 @@ export const VendorStorefrontView: React.FC = () => {
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [newPincode, setNewPincode] = useState('');
 
-  const handleSave = (e: React.FormEvent) => {
+  useEffect(() => {
+    vendorApi.getStorefront().then((data) => {
+      if (data) setProfile(data);
+    });
+  }, []);
+
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSavedSuccess(true);
-    setTimeout(() => setSavedSuccess(false), 3000);
+    if (!profile) return;
+    try {
+      await vendorApi.saveStorefront(profile);
+      setSavedSuccess(true);
+      setTimeout(() => setSavedSuccess(false), 3000);
+    } catch (err) {
+      console.error('Failed to save storefront:', err);
+    }
   };
 
   const addPincode = () => {

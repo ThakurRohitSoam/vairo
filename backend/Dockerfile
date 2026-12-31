@@ -21,5 +21,5 @@ COPY . /app/
 # Expose backend API port
 EXPOSE 8000
 
-# Entrypoint command running Gunicorn server
-CMD ["gunicorn", "config.wsgi:application", "--bind", "0.0.0.0:8000", "--workers", "3"]
+# Entrypoint command running Daphne ASGI server (supports HTTP + WebSockets)
+CMD ["daphne", "-b", "0.0.0.0", "-p", "8000", "config.asgi:application"]

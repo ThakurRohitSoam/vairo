@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
-import { Camera, Check, Upload, Package, Save, X, Plus } from 'lucide-react';
-import { assetApi } from '../services/api';
+import { Camera, Check, Upload, Package, Save, X, AlertCircle } from 'lucide-react';
 
 interface VendorAddProductViewProps {
   onCancel: () => void;
@@ -12,6 +11,7 @@ export const VendorAddProductView: React.FC<VendorAddProductViewProps> = ({ onCa
   const [basePrice, setBasePrice] = useState('');
   const [description, setDescription] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [uploadStatus, setUploadStatus] = useState<Record<string, 'idle' | 'uploading' | 'done' | 'error'>>({});
 
   const angles = [
@@ -39,68 +39,26 @@ export const VendorAddProductView: React.FC<VendorAddProductViewProps> = ({ onCa
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsSubmitting(true);
-    
+    setErrorMessage(null);
+
     try {
       const { createProductApi } = await import('../services/api');
-      
-      const formData = new FormData();
-      formData.append('name', name);
-      formData.append('base_price', basePrice);
-      formData.append('description', description);
-      
-      // Append multi-angle asset files
-      Object.entries(files).forEach(([angleId, file]) => {
-        formData.append(`asset_${angleId}`, file);
-      });
-      
-      let createdProductFromApi: any = null;
-      try {
-        createdProductFromApi = await createProductApi(formData);
-        console.log('Successfully created product in Django backend:', createdProductFromApi);
-      } catch (backendErr) {
-        console.warn('Backend API request skipped or offline, storing locally for UI demo:', backendErr);
-      }
 
-      // Sync local state for instant UI update
-      const localStored = localStorage.getItem('vendor_products');
-      let localProducts = localStored ? JSON.parse(localStored) : [];
-      const newProduct = createdProductFromApi ? createdProductFromApi : {
-        id: `prod-${Date.now()}`,
-        name,
-        category: 'T-Shirts',
-        basePrice: parseFloat(basePrice),
-        printPrice: 0,
-        msrp: parseFloat(basePrice) * 2,
-        rating: 0,
-        reviewsCount: 0,
-        image: Object.values(files)[0] ? URL.createObjectURL(Object.values(files)[0]) : '',
-        mockup3D: '',
-        colors: [],
-        sizes: [],
-        printArea: { width: 12, height: 16 },
-        dpi: 300,
-        description,
-        isCustomizable: true,
-        isAiReady: true,
-        surfaces: ['Front', 'Back'],
-        fabricType: 'Standard',
-        gsm: 200,
-        fitType: 'REGULAR',
-        sku: `SKU-${Date.now()}`,
-        available: true,
-        status: 'ACTIVE',
-        stockTotal: 100,
-        galleryImages: [],
-        variants: []
-      };
-      localProducts.push(newProduct);
-      localStorage.setItem('vendor_products', JSON.stringify(localProducts));
+      const formData = new FormData();
+      formData.append('name', name.trim());
+      formData.append('base_price', String(parseFloat(basePrice) || 24.99));
+      formData.append('description', description.trim());
+      Object.entries(files).forEach(([angle, file]) => {
+        formData.append(`asset_${angle}`, file);
+      });
+
+      await createProductApi(formData);
+
       window.dispatchEvent(new Event('vendor_product_added'));
-      
       onSuccess();
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error submitting product:', err);
-      onSuccess();
+      setErrorMessage(err?.message || 'Failed to save product. Please verify your vendor session and try again.');
     } finally {
       setIsSubmitting(false);
     }
@@ -120,6 +78,12 @@ export const VendorAddProductView: React.FC<VendorAddProductViewProps> = ({ onCa
         </div>
 
         <form onSubmit={handleSubmit} className="bg-white border border-slate-200 rounded-xl p-6 shadow-sm space-y-8">
+          {errorMessage && (
+            <div className="p-3.5 bg-red-50 border border-red-200 rounded-lg flex items-center gap-2.5 text-red-700 text-sm">
+              <AlertCircle className="w-4 h-4 shrink-0 text-red-500" />
+              <span>{errorMessage}</span>
+            </div>
+          )}
           
           {/* Basic Details */}
           <div className="space-y-4">

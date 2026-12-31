@@ -227,3 +227,76 @@ class ProductReview(TimeStampedUUIDModel):
 
     def __str__(self):
         return f"Review ({self.rating}★) for {self.product.name} by {self.user.email}"
+
+
+class VendorPayoutStatus(models.TextChoices):
+    PENDING_DELIVERY = 'PENDING_DELIVERY', 'Pending Delivery'
+    SETTLED = 'SETTLED', 'Settled'
+    PROCESSING = 'PROCESSING', 'Processing'
+    PAID = 'PAID', 'Paid'
+
+
+class VendorStorefront(TimeStampedUUIDModel):
+    """
+    Public-facing storefront profile and private bank settlement configuration for a vendor.
+    """
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='storefront'
+    )
+    brand_name = models.CharField(max_length=255, blank=True, default='')
+    tagline = models.CharField(max_length=255, blank=True, default='')
+    description = models.TextField(blank=True, default='')
+    logo_url = models.URLField(max_length=1024, blank=True, default='')
+    banner_url = models.URLField(max_length=1024, blank=True, default='')
+    warehouse_pincodes = models.JSONField(default=list, blank=True)
+    dispatch_sla_hours = models.PositiveIntegerField(default=48)
+    certifications = models.JSONField(default=list, blank=True)
+    contact_email = models.EmailField(blank=True, default='')
+    contact_phone = models.CharField(max_length=32, blank=True, default='')
+    bank_details = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text="Keys: accountName, accountNumber, bankName, ifscCode"
+    )
+
+    class Meta:
+        ordering = ['-updated_at']
+
+    def __str__(self):
+        return f"Storefront: {self.brand_name or self.user.email}"
+
+
+class VendorPayout(TimeStampedUUIDModel):
+    """
+    Per-order payout ledger entry tracking gross vendor share, platform fee, and net payout.
+    """
+    vendor_user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='vendor_payouts'
+    )
+    order = models.ForeignKey(
+        'orders.Order',
+        on_delete=models.CASCADE,
+        related_name='vendor_payouts'
+    )
+    order_number = models.CharField(max_length=64, db_index=True)
+    gross_amount = models.DecimalField(max_digits=12, decimal_places=2)
+    platform_fee = models.DecimalField(max_digits=12, decimal_places=2)
+    net_payout = models.DecimalField(max_digits=12, decimal_places=2)
+    status = models.CharField(
+        max_length=24,
+        choices=VendorPayoutStatus.choices,
+        default=VendorPayoutStatus.PENDING_DELIVERY,
+        db_index=True
+    )
+
+    class Meta:
+        ordering = ['-created_at']
+        unique_together = [['vendor_user', 'order']]
+
+    def __str__(self):
+        return f"Payout {self.order_number} ({self.status}) - {self.vendor_user.email}"
+

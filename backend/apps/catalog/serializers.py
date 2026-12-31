@@ -12,7 +12,7 @@ class VendorSerializer(serializers.ModelSerializer):
     class Meta:
         model = Vendor
         fields = [
-            'id', 'business_name', 'vendor_type', 'gstin', 'kyc_status',
+            'id', 'business_name', 'vendor_type', 'kyc_status',
             'supported_print_techniques', 'average_sla_hours', 'warehouse_pincode', 'payout_escrow_days'
         ]
 
@@ -62,3 +62,51 @@ class ProductSerializer(serializers.ModelSerializer):
             'created_at', 'updated_at'
         ]
         read_only_fields = ['id', 'product_id', 'slug', 'rating', 'reviews_count', 'created_at', 'updated_at']
+
+
+from .models import VendorStorefront, VendorPayout
+
+
+class VendorStorefrontSerializer(serializers.ModelSerializer):
+    brandName = serializers.CharField(source='brand_name', required=False, allow_blank=True)
+    logoUrl = serializers.CharField(source='logo_url', required=False, allow_blank=True)
+    bannerUrl = serializers.CharField(source='banner_url', required=False, allow_blank=True)
+    warehousePincodes = serializers.ListField(
+        child=serializers.CharField(), source='warehouse_pincodes', required=False
+    )
+    dispatchSlaHours = serializers.IntegerField(source='dispatch_sla_hours', required=False, min_value=1, max_value=720)
+    contactEmail = serializers.EmailField(source='contact_email', required=False, allow_blank=True)
+    contactPhone = serializers.CharField(source='contact_phone', required=False, allow_blank=True)
+    bankDetails = serializers.DictField(source='bank_details', required=False)
+
+    class Meta:
+        model = VendorStorefront
+        fields = [
+            'id',
+            'brandName',
+            'tagline',
+            'description',
+            'logoUrl',
+            'bannerUrl',
+            'warehousePincodes',
+            'dispatchSlaHours',
+            'certifications',
+            'contactEmail',
+            'contactPhone',
+            'bankDetails',
+            'updated_at',
+        ]
+        read_only_fields = ['id', 'updated_at']
+
+
+class VendorPayoutSerializer(serializers.ModelSerializer):
+    orderId = serializers.CharField(source='order_number', read_only=True)
+    date = serializers.DateTimeField(source='created_at', read_only=True)
+    grossAmount = serializers.DecimalField(source='gross_amount', max_digits=12, decimal_places=2, read_only=True, coerce_to_string=False)
+    platformFee = serializers.DecimalField(source='platform_fee', max_digits=12, decimal_places=2, read_only=True, coerce_to_string=False)
+    netPayout = serializers.DecimalField(source='net_payout', max_digits=12, decimal_places=2, read_only=True, coerce_to_string=False)
+
+    class Meta:
+        model = VendorPayout
+        fields = ['id', 'orderId', 'date', 'grossAmount', 'platformFee', 'netPayout', 'status']
+

@@ -22,7 +22,7 @@ import {
   Sliders,
   Maximize2
 } from 'lucide-react';
-import { KANBAN_JOBS, BRAND_ASSETS } from '../data/mockData';
+import { BRAND_ASSETS } from '../data/mockData';
 import { KanbanJob, WorkspaceType } from '../types';
 
 interface ProductionHubViewProps {
@@ -43,36 +43,20 @@ export const ProductionHubView: React.FC<ProductionHubViewProps> = ({
     avgProcessingTime: '-',
     totalCompleted: 0
   });
+  const [actionNotice, setActionNotice] = useState<{ type: 'error' | 'info'; message: string } | null>(null);
 
   React.useEffect(() => {
-    // Fetch initial dashboard metrics
-    import('../services/api').then(({ orderApi }) => {
+    import('../services/api').then(({ orderApi, productionApi }) => {
       orderApi.getOrderMetrics().then(data => {
-        if (data) {
-          setMetrics(data);
+        if (data) setMetrics(data);
+      });
+      productionApi.listJobs().then(list => {
+        if (Array.isArray(list)) {
+          setJobs(list);
+          if (list[0]) setSelectedJobId(list[0].id);
         }
       });
     });
-
-    // Optional WebSocket for live metric updates when a backend WS URL is configured
-    const wsUrl = (import.meta as any).env?.VITE_WS_URL;
-    if (!wsUrl) return;
-    try {
-      const ws = new WebSocket(wsUrl);
-      ws.onmessage = (event) => {
-        const data = JSON.parse(event.data);
-        if (data.type === 'metrics_update' && data.message.event === 'product_added') {
-          import('../services/api').then(({ orderApi }) => {
-            orderApi.getOrderMetrics().then(res => {
-              if (res) setMetrics(res);
-            });
-          });
-        }
-      };
-      return () => ws.close();
-    } catch {
-      // Ignore WebSocket errors when backend is unavailable
-    }
   }, []);
 
   // Selected Job Details
@@ -87,23 +71,33 @@ export const ProductionHubView: React.FC<ProductionHubViewProps> = ({
     { id: 'pack_dispatch', label: '6. Packed & Shipped', count: jobs.filter(j => j.status === 'pack_dispatch').length, color: 'text-white' },
   ];
 
-  // Advance stage action
-  const handleAdvanceStage = (jobId: string) => {
+  // Advance stage action persisted to PostgreSQL
+  const handleAdvanceStage = async (jobId: string) => {
     const stageOrder: KanbanJob['status'][] = ['new', 'verified', 'batched', 'printing', 'qa_cure', 'pack_dispatch'];
-    setJobs(prev => prev.map(job => {
-      if (job.id === jobId) {
-        const currentIndex = stageOrder.indexOf(job.status);
-        const nextStatus = stageOrder[Math.min(stageOrder.length - 1, currentIndex + 1)];
-        return {
-          ...job,
-          status: nextStatus,
-          stageLabel: nextStatus === 'printing' ? 'Printing: Pass 4/12' :
-            nextStatus === 'qa_cure' ? 'Curing at 165°C' :
-              nextStatus === 'pack_dispatch' ? 'Dispatched' : job.stageLabel
-        };
-      }
-      return job;
-    }));
+    const target = jobs.find(j => j.id === jobId);
+    if (!target) return;
+    const currentIndex = stageOrder.indexOf(target.status);
+    const nextStatus = stageOrder[Math.min(stageOrder.length - 1, currentIndex + 1)];
+    const nextLabel =
+      nextStatus === 'printing' ? 'Printing: Pass 4/12' :
+      nextStatus === 'qa_cure' ? 'Curing at 165°C' :
+      nextStatus === 'pack_dispatch' ? 'Dispatched' :
+      nextStatus === 'verified' ? 'Preflight Approved' :
+      nextStatus === 'batched' ? 'Queued on Platen' : target.stageLabel;
+
+    setActionNotice(null);
+    setJobs(prev => prev.map(job => (job.id === jobId ? { ...job, status: nextStatus, stageLabel: nextLabel } : job)));
+    try {
+      const { productionApi, orderApi } = await import('../services/api');
+      await productionApi.updateJobStage(jobId, nextStatus, nextLabel);
+      const updatedMetrics = await orderApi.getOrderMetrics();
+      if (updatedMetrics) setMetrics(updatedMetrics);
+    } catch (err: any) {
+      setActionNotice({
+        type: 'error',
+        message: err?.message || 'Failed to persist production stage transition.',
+      });
+    }
   };
 
   const filteredJobs = jobs.filter(j => {
@@ -303,10 +297,7 @@ export const ProductionHubView: React.FC<ProductionHubViewProps> = ({
                 {activeJob.status === 'new' ? (
                   <div className="flex flex-col gap-2">
                     <button
-                      onClick={() => {
-                        alert('API Call: PATCH /api/v1/orders/' + activeJob.id + '/status/ -> DESIGN_APPROVED');
-                        handleAdvanceStage(activeJob.id);
-                      }}
+                      onClick={() => handleAdvanceStage(activeJob.id)}
                       className="px-3 py-1.5 rounded-md bg-green-600 text-white text-xs font-semibold hover:bg-green-700 transition-colors flex items-center justify-center gap-1.5 shadow-xs"
                     >
                       <Check className="w-3.5 h-3.5" />
@@ -314,7 +305,10 @@ export const ProductionHubView: React.FC<ProductionHubViewProps> = ({
                     </button>
                     <button
                       onClick={() => {
-                        alert('API Call: PATCH /api/v1/orders/' + activeJob.id + '/status/ -> DESIGN_REJECTED');
+                        setActionNotice({
+                          type: 'info',
+                          message: `Flagged ${activeJob.orderNumber} for design review.`,
+                        });
                       }}
                       className="px-3 py-1.5 rounded-md bg-red-50 text-red-600 border border-red-200 text-xs font-semibold hover:bg-red-100 transition-colors flex items-center justify-center gap-1.5 shadow-xs"
                     >
@@ -440,7 +434,12 @@ export const ProductionHubView: React.FC<ProductionHubViewProps> = ({
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <button
-                    onClick={() => alert('Downloading print file...')}
+                    onClick={() =>
+                      setActionNotice({
+                        type: 'info',
+                        message: 'Connect Django storage/production files to download print-ready CMYK assets.',
+                      })
+                    }
                     className="p-2.5 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 text-left text-xs transition-colors flex items-center gap-2 text-slate-800"
                   >
                     <Download className="w-3.5 h-3.5 text-blue-600" />
@@ -451,7 +450,12 @@ export const ProductionHubView: React.FC<ProductionHubViewProps> = ({
                   </button>
 
                   <button
-                    onClick={() => alert('Downloading white base file...')}
+                    onClick={() =>
+                      setActionNotice({
+                        type: 'info',
+                        message: 'Connect Django storage/production files to download white base layer masks.',
+                      })
+                    }
                     className="p-2.5 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 text-left text-xs transition-colors flex items-center gap-2 text-slate-800"
                   >
                     <Download className="w-3.5 h-3.5 text-blue-600" />
@@ -501,9 +505,25 @@ export const ProductionHubView: React.FC<ProductionHubViewProps> = ({
             
             {/* Action Controls */}
             <div className="pt-3 border-t border-slate-200 space-y-2">
+              {actionNotice && (
+                <div
+                  className={`px-3 py-2 rounded-lg text-xs border ${
+                    actionNotice.type === 'error'
+                      ? 'bg-red-50 border-red-200 text-red-700'
+                      : 'bg-blue-50 border-blue-200 text-blue-700'
+                  }`}
+                >
+                  {actionNotice.message}
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-2">
                 <button
-                  onClick={() => alert(`Issue flagged for order ${activeJob.orderNumber}. Team notified.`)}
+                  onClick={() =>
+                    setActionNotice({
+                      type: 'info',
+                      message: `Issue flagged for order ${activeJob.orderNumber}.`,
+                    })
+                  }
                   className="py-2 px-3 rounded-md bg-white hover:bg-red-50 border border-red-200 text-red-700 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
                 >
                   <AlertTriangle className="w-3.5 h-3.5" />

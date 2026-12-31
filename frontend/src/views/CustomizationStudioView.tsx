@@ -1,735 +1,919 @@
-import React, { useState, useRef } from 'react';
-import { 
-  Move, 
-  RotateCw, 
-  Maximize2, 
-  ZoomIn, 
-  ZoomOut, 
-  RotateCcw, 
-  Sliders, 
-  Sparkles, 
-  Upload, 
-  Type, 
-  Trash2, 
-  Eye, 
-  EyeOff, 
-  Lock, 
-  Unlock, 
-  ShieldCheck, 
-  Layers, 
-  Palette, 
-  Box, 
-  ShoppingBag, 
-  ArrowRight,
-  CheckCircle2,
-  Terminal,
-  RefreshCw,
-  Wand2,
-  Scissors,
-  Grid,
+import React, { useState, useRef, useEffect, useCallback } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  Box,
+  Camera,
+  Check,
+  Copy,
   Crosshair,
-  AlertCircle
+  Download,
+  Eye,
+  EyeOff,
+  Grid,
+  Layers,
+  Lock,
+  Palette,
+  Redo2,
+  RotateCcw,
+  RotateCw,
+  Save,
+  ShoppingBag,
+  Sparkles,
+  Trash2,
+  Type,
+  Undo2,
+  Unlock,
+  Upload,
+  X,
 } from 'lucide-react';
 import { ProductItem, DesignLayer, WorkspaceType } from '../types';
-import { BRAND_ASSETS, COLORWAYS, DEFAULT_BLANK_PRODUCT } from '../data/mockData';
+import { COLORWAYS, DEFAULT_BLANK_PRODUCT } from '../data/mockData';
 import { assetApi, designApi } from '../services/api';
+import {
+  ProductScene3D,
+  ProductScene3DHandle,
+  LightingPreset,
+} from '../components/three/ProductScene3D';
+import {
+  GarmentMaterialType,
+  PrintTechniqueType,
+  resolveModelManifest,
+} from '../components/three/productModels';
+import { composeSurfaceCanvas, downloadDataUrl } from '../components/three/designComposer';
+
+type DesignSurfacesState = Record<string, DesignLayer[]>;
 
 interface CustomizationStudioViewProps {
   product: ProductItem;
   setWorkspace: (ws: WorkspaceType) => void;
-  onAddToCart: (product: ProductItem, selectedColor: string, selectedHex: string, selectedSize: string, designTitle: string, thumbnail: string) => void;
+  onAddToCart: (
+    product: ProductItem,
+    selectedColor: string,
+    selectedHex: string,
+    selectedSize: string,
+    designTitle: string,
+    thumbnail: string
+  ) => void;
   onOpenPrintReadyModal: () => void;
   onSelectProduct: (product: ProductItem) => void;
+  designSurfaces: DesignSurfacesState;
+  onChangeDesignSurfaces: React.Dispatch<React.SetStateAction<DesignSurfacesState>>;
+  frontCanvas: HTMLCanvasElement | null;
+  backCanvas: HTMLCanvasElement | null;
+  textureRevision: number;
+  selectedColorHex: string;
+  onChangeColorHex: (hex: string) => void;
+  selectedMaterial: GarmentMaterialType;
+  onChangeMaterial: (mat: GarmentMaterialType) => void;
+  selectedPrintTechnique: PrintTechniqueType;
+  onChangePrintTechnique: (tech: PrintTechniqueType) => void;
+  activeDesignTitle: string;
+  onChangeDesignTitle: (title: string) => void;
+  onDesignSaved?: () => void;
 }
+
+type DragMode = 'move' | 'resize' | 'rotate';
+
+interface DragState {
+  mode: DragMode;
+  layerId: string;
+  startX: number;
+  startY: number;
+  origX: number;
+  origY: number;
+  origW: number;
+  origH: number;
+  origRot: number;
+  centerX: number;
+  centerY: number;
+  rectW: number;
+  rectH: number;
+}
+
+const FONT_OPTIONS = [
+  'Plus Jakarta Sans',
+  'Inter',
+  'JetBrains Mono',
+  'Georgia',
+  'Impact',
+];
+
+const MAX_HISTORY = 30;
 
 export const CustomizationStudioView: React.FC<CustomizationStudioViewProps> = ({
   product,
   setWorkspace,
   onAddToCart,
-  onOpenPrintReadyModal,
+  designSurfaces,
+  onChangeDesignSurfaces,
+  frontCanvas,
+  backCanvas,
+  textureRevision,
+  selectedColorHex,
+  onChangeColorHex,
+  selectedMaterial,
+  onChangeMaterial,
+  selectedPrintTechnique,
+  onChangePrintTechnique,
+  activeDesignTitle,
+  onChangeDesignTitle,
+  onDesignSaved,
 }) => {
   const activeProduct = product || DEFAULT_BLANK_PRODUCT;
-  const safeColors = activeProduct.colors && activeProduct.colors.length > 0 ? activeProduct.colors : COLORWAYS;
-  const safeSizes = activeProduct.sizes && activeProduct.sizes.length > 0 ? activeProduct.sizes : ['S', 'M', 'L', 'XL'];
-  const safeSurfaces = activeProduct.surfaces && activeProduct.surfaces.length > 0 ? activeProduct.surfaces : ['Front', 'Back'];
+  const manifest = resolveModelManifest(activeProduct);
+  const safeColors =
+    activeProduct.colors && activeProduct.colors.length > 0 ? activeProduct.colors : COLORWAYS;
+  const safeSizes =
+    activeProduct.sizes && activeProduct.sizes.length > 0 ? activeProduct.sizes : ['S', 'M', 'L', 'XL'];
 
-  // Selected Surface
-  const [selectedSurface, setSelectedSurface] = useState(safeSurfaces[0]);
-  // Selected Fabric Colorway
-  const [selectedColor, setSelectedColor] = useState(safeColors[0] || COLORWAYS[0]);
-  // Selected Size
-  const [selectedSize, setSelectedSize] = useState(safeSizes[2] || safeSizes[0] || 'L');
+  const [selectedSurface, setSelectedSurface] = useState<'Front' | 'Back'>('Front');
+  const [selectedSize, setSelectedSize] = useState<string>(safeSizes[2] || safeSizes[0] || 'L');
+  const [viewMode, setViewMode] = useState<'split' | '2d' | '3d'>('split');
+  const [mobilePanel, setMobilePanel] = useState<'add' | 'layers' | 'style' | 'export' | null>('add');
+  const [lightingPreset] = useState<LightingPreset>('studio');
+  const [showGrid, setShowGrid] = useState<boolean>(true);
+  const [showSafeArea, setShowSafeArea] = useState<boolean>(true);
 
+  const [selectedLayerId, setSelectedLayerId] = useState<string | null>(
+    () => (designSurfaces.Front && designSurfaces.Front[0]?.id) || null
+  );
 
-  // Canvas Viewport Controls
-  const [zoomLevel, setZoomLevel] = useState(100);
-  const [showGrid, setShowGrid] = useState(true);
-  const [showSafeArea, setShowSafeArea] = useState(true);
+  // Undo / Redo stacks
+  const [past, setPast] = useState<DesignSurfacesState[]>([]);
+  const [future, setFuture] = useState<DesignSurfacesState[]>([]);
 
-  // Active Layers
-  const [layers, setLayers] = useState<DesignLayer[]>([
-    {
-      id: 'layer-art-1',
+  // Status feedback (replaces window.alert)
+  const [statusNotice, setStatusNotice] = useState<{ tone: 'ok' | 'err' | 'info'; text: string } | null>(null);
+  const [isSaving, setIsSaving] = useState<boolean>(false);
+  const [isUploading, setIsUploading] = useState<boolean>(false);
+
+  const sceneRef = useRef<ProductScene3DHandle | null>(null);
+  const platenRef = useRef<HTMLDivElement | null>(null);
+  const dragRef = useRef<DragState | null>(null);
+  const snapshotBeforeDragRef = useRef<DesignSurfacesState | null>(null);
+
+  const layers = designSurfaces[selectedSurface] || [];
+  const selectedLayer = layers.find((l) => l.id === selectedLayerId) || null;
+  const selectedColorObj =
+    safeColors.find((c) => c.hex.toLowerCase() === selectedColorHex.toLowerCase()) || safeColors[0];
+
+  const notify = useCallback((text: string, tone: 'ok' | 'err' | 'info' = 'ok') => {
+    setStatusNotice({ text, tone });
+    window.setTimeout(() => {
+      setStatusNotice((curr) => (curr?.text === text ? null : curr));
+    }, 3200);
+  }, []);
+
+  // Switch 3D camera automatically when flipping Front/Back
+  const handleSelectSurface = (surface: 'Front' | 'Back') => {
+    setSelectedSurface(surface);
+    const nextLayers = designSurfaces[surface] || [];
+    setSelectedLayerId(nextLayers[0]?.id || null);
+    sceneRef.current?.setCameraPreset(surface === 'Back' ? 'back' : 'front');
+  };
+
+  // Commit change with undo history
+  const commitSurfaces = useCallback(
+    (updater: (prev: DesignSurfacesState) => DesignSurfacesState) => {
+      onChangeDesignSurfaces((prev) => {
+        const next = updater(prev);
+        setPast((h) => [...h.slice(-(MAX_HISTORY - 1)), prev]);
+        setFuture([]);
+        return next;
+      });
+    },
+    [onChangeDesignSurfaces]
+  );
+
+  const updateLayer = (layerId: string, patch: Partial<DesignLayer>, skipHistory = false) => {
+    const apply = (prev: DesignSurfacesState): DesignSurfacesState => ({
+      ...prev,
+      [selectedSurface]: (prev[selectedSurface] || []).map((l) =>
+        l.id === layerId ? { ...l, ...patch } : l
+      ),
+    });
+    if (skipHistory) {
+      onChangeDesignSurfaces(apply);
+    } else {
+      commitSurfaces(apply);
+    }
+  };
+
+  const handleUndo = useCallback(() => {
+    setPast((prevPast) => {
+      if (prevPast.length === 0) return prevPast;
+      const previous = prevPast[prevPast.length - 1];
+      setFuture((f) => [designSurfaces, ...f.slice(0, MAX_HISTORY - 1)]);
+      onChangeDesignSurfaces(previous);
+      return prevPast.slice(0, -1);
+    });
+  }, [designSurfaces, onChangeDesignSurfaces]);
+
+  const handleRedo = useCallback(() => {
+    setFuture((prevFuture) => {
+      if (prevFuture.length === 0) return prevFuture;
+      const next = prevFuture[0];
+      setPast((p) => [...p.slice(-(MAX_HISTORY - 1)), designSurfaces]);
+      onChangeDesignSurfaces(next);
+      return prevFuture.slice(1);
+    });
+  }, [designSurfaces, onChangeDesignSurfaces]);
+
+  const handleResetSurface = () => {
+    commitSurfaces((prev) => ({
+      ...prev,
+      [selectedSurface]: [],
+    }));
+    setSelectedLayerId(null);
+    notify(`Cleared all layers on ${selectedSurface}.`, 'info');
+  };
+
+  // Keyboard shortcuts for Undo / Redo / Delete
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        handleRedo();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleUndo, handleRedo]);
+
+  // Direct pointer interaction (mouse + touch) on 2D platen
+  const beginDrag = (e: React.PointerEvent, layer: DesignLayer, mode: DragMode) => {
+    e.stopPropagation();
+    setSelectedLayerId(layer.id);
+    if (layer.isLocked || !platenRef.current) return;
+
+    const rect = platenRef.current.getBoundingClientRect();
+    const centerX = rect.left + (layer.x / 100) * rect.width;
+    const centerY = rect.top + (layer.y / 100) * rect.height;
+
+    snapshotBeforeDragRef.current = designSurfaces;
+    dragRef.current = {
+      mode,
+      layerId: layer.id,
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: layer.x,
+      origY: layer.y,
+      origW: layer.width,
+      origH: layer.height,
+      origRot: layer.rotation || 0,
+      centerX,
+      centerY,
+      rectW: rect.width,
+      rectH: rect.height,
+    };
+
+    (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent) => {
+    const d = dragRef.current;
+    if (!d) return;
+    e.preventDefault();
+
+    if (d.mode === 'move') {
+      const dxPct = ((e.clientX - d.startX) / Math.max(1, d.rectW)) * 100;
+      const dyPct = ((e.clientY - d.startY) / Math.max(1, d.rectH)) * 100;
+      updateLayer(
+        d.layerId,
+        {
+          x: Math.max(8, Math.min(92, d.origX + dxPct)),
+          y: Math.max(8, Math.min(92, d.origY + dyPct)),
+        },
+        true
+      );
+    } else if (d.mode === 'resize') {
+      const dx = e.clientX - d.startX;
+      const dy = e.clientY - d.startY;
+      const delta = (dx + dy) * 0.85;
+      const nextSize = Math.max(40, Math.min(300, d.origW + delta));
+      const ratio = d.origH / Math.max(1, d.origW);
+      updateLayer(
+        d.layerId,
+        {
+          width: nextSize,
+          height: Math.max(24, nextSize * ratio),
+        },
+        true
+      );
+    } else if (d.mode === 'rotate') {
+      const startAngle = Math.atan2(d.startY - d.centerY, d.startX - d.centerX);
+      const currAngle = Math.atan2(e.clientY - d.centerY, e.clientX - d.centerX);
+      const deg = Math.round((d.origRot + ((currAngle - startAngle) * 180) / Math.PI + 360) % 360);
+      updateLayer(d.layerId, { rotation: deg }, true);
+    }
+  };
+
+  const endDrag = () => {
+    if (dragRef.current && snapshotBeforeDragRef.current) {
+      const before = snapshotBeforeDragRef.current;
+      setPast((h) => [...h.slice(-(MAX_HISTORY - 1)), before]);
+      setFuture([]);
+    }
+    dragRef.current = null;
+    snapshotBeforeDragRef.current = null;
+  };
+
+  // Add image layer (instant preview + optional Django upload)
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    const localUrl = URL.createObjectURL(file);
+    const newId = `layer-img-${Date.now()}`;
+    const newLayer: DesignLayer = {
+      id: newId,
       type: 'image',
-      name: 'Cyber Prismatic Tiger',
-      content: BRAND_ASSETS.activeArtwork,
-      x: 50, // % center
-      y: 46, // % center chest
-      width: 210, // px on screen
-      height: 210,
+      name: file.name.replace(/\.[^.]+$/, '').slice(0, 22),
+      content: localUrl,
+      x: 50,
+      y: 44,
+      width: 160,
+      height: 160,
       rotation: 0,
       scale: 1,
       opacity: 100,
       isVisible: true,
       isLocked: false,
-      zIndex: 1,
-    },
-    {
-      id: 'layer-text-1',
-      type: 'text',
-      name: 'Sub-Header Kanji',
-      content: 'NEO-TOKYO • 2026',
-      x: 50,
-      y: 72,
-      width: 180,
-      height: 30,
-      rotation: 0,
-      scale: 1,
-      opacity: 95,
-      color: '#4cd7f6',
-      fontSize: 14,
-      fontFamily: 'JetBrains Mono',
-      letterSpacing: 4,
-      isVisible: true,
-      isLocked: false,
-      zIndex: 2,
-    }
-  ]);
+      zIndex: layers.length + 1,
+    };
 
-  const [selectedLayerId, setSelectedLayerId] = useState<string>('layer-art-1');
-  const [isDragging, setIsDragging] = useState(false);
-  const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
+    commitSurfaces((prev) => ({
+      ...prev,
+      [selectedSurface]: [...(prev[selectedSurface] || []), newLayer],
+    }));
+    setSelectedLayerId(newId);
+    notify(`Added "${newLayer.name}" to ${selectedSurface}.`, 'ok');
 
-  // Natural Language AI Terminal State
-  const [commandPrompt, setCommandPrompt] = useState('');
-  const [commandResponse, setCommandResponse] = useState<string | null>(null);
-  const [isProcessingAi, setIsProcessingAi] = useState(false);
-
-  // Active layer reference
-  const selectedLayer = layers.find(l => l.id === selectedLayerId);
-
-  // Layer manipulation handlers
-  const updateSelectedLayer = (updates: Partial<DesignLayer>) => {
-    setLayers(prev => prev.map(l => l.id === selectedLayerId ? { ...l, ...updates } : l));
-  };
-
-  // Dragging logic inside canvas print bed
-  const handleMouseDown = (e: React.MouseEvent, layerId: string) => {
-    setSelectedLayerId(layerId);
-    const layer = layers.find(l => l.id === layerId);
-    if (layer?.isLocked) return;
-    setIsDragging(true);
-    setDragStart({ x: e.clientX, y: e.clientY });
-  };
-
-  const handleMouseMove = (e: React.MouseEvent) => {
-    if (!isDragging || !selectedLayer || selectedLayer.isLocked) return;
-    const deltaX = (e.clientX - dragStart.x) * (100 / zoomLevel);
-    const deltaY = (e.clientY - dragStart.y) * (100 / zoomLevel);
-
-    // approximate % conversion
-    const newX = Math.max(20, Math.min(80, selectedLayer.x + deltaX * 0.15));
-    const newY = Math.max(20, Math.min(85, selectedLayer.y + deltaY * 0.15));
-
-    updateSelectedLayer({ x: newX, y: newY });
-    setDragStart({ x: e.clientX, y: e.clientY });
-  };
-
-  const handleMouseUp = () => {
-    setIsDragging(false);
-  };
-
-  // 1-Click AI Quick Actions
-  const handleRemoveBackground = () => {
-    setIsProcessingAi(true);
-    setCommandResponse('AI Alpha Matting running: Isolating subject and stripping background pixels...');
-    setTimeout(() => {
-      setIsProcessingAi(false);
-      setCommandResponse('✓ Background stripped with 0.00% halo fringe. Transparent alpha channel generated.');
-    }, 1000);
-  };
-
-  const handleVectorize = () => {
-    setIsProcessingAi(true);
-    setCommandResponse('AI Vectorizer running: Tracing Bezier curves and quantizing CMYK spot colors...');
-    setTimeout(() => {
-      setIsProcessingAi(false);
-      setCommandResponse('✓ Converted to crisp infinite-resolution Vector SVG with 32 clean anchor points.');
-    }, 1100);
-  };
-
-  const handleUpscale4X = () => {
-    setIsProcessingAi(true);
-    setCommandResponse('AI Super-Resolution running: Upscaling raster matrix to 3840 × 3840 (300.2 Native DPI)...');
-    setTimeout(() => {
-      setIsProcessingAi(false);
-      setCommandResponse('✓ Super-resolution applied! Ultra-crisp DTG micro-details unlocked.');
-    }, 1200);
-  };
-
-  const handleSmartCenter = () => {
-    updateSelectedLayer({ x: 50, y: 46, rotation: 0 });
-    setCommandResponse('✓ Snapped to chest optical center (0.75" below collar datum line).');
-  };
-
-  // Natural Language Terminal Execution
-  const handleExecuteNaturalCommand = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!commandPrompt.trim()) return;
-
-    setIsProcessingAi(true);
-    const cmd = commandPrompt.toLowerCase();
-
-    setTimeout(() => {
-      setIsProcessingAi(false);
-      if (cmd.includes('smaller') || cmd.includes('scale down') || cmd.includes('shrink')) {
-        updateSelectedLayer({ width: Math.max(120, (selectedLayer?.width || 200) * 0.8), height: Math.max(120, (selectedLayer?.height || 200) * 0.8) });
-        setCommandResponse(`Applied: Scaled down layer "${selectedLayer?.name}" by 20%.`);
-      } else if (cmd.includes('bigger') || cmd.includes('scale up') || cmd.includes('enlarge')) {
-        updateSelectedLayer({ width: Math.min(320, (selectedLayer?.width || 200) * 1.2), height: Math.min(320, (selectedLayer?.height || 200) * 1.2) });
-        setCommandResponse(`Applied: Scaled up layer "${selectedLayer?.name}" by 20%.`);
-      } else if (cmd.includes('rotate') || cmd.includes('turn')) {
-        updateSelectedLayer({ rotation: ((selectedLayer?.rotation || 0) + 15) % 360 });
-        setCommandResponse(`Applied: Rotated layer 15° clockwise.`);
-      } else if (cmd.includes('cyan') || cmd.includes('blue')) {
-        if (selectedLayer?.type === 'text') updateSelectedLayer({ color: '#4cd7f6' });
-        setCommandResponse(`Applied: Shifted palette to electric cyan.`);
-      } else if (cmd.includes('neon') || cmd.includes('purple')) {
-        if (selectedLayer?.type === 'text') updateSelectedLayer({ color: '#c0c1ff' });
-        setCommandResponse(`Applied: Shifted palette to cyber violet.`);
-      } else if (cmd.includes('center') || cmd.includes('align')) {
-        handleSmartCenter();
-      } else {
-        setCommandResponse(`AI Engine: Analyzed request "${commandPrompt}". Enhanced layer geometry and optimized color vibrancy.`);
+    // Best-effort sync to Django asset storage if authenticated & reachable
+    setIsUploading(true);
+    try {
+      const uploaded = await assetApi.directUpload(file, 'CUSTOMER_UPLOAD');
+      if (uploaded?.download_url) {
+        updateLayer(newId, { content: uploaded.download_url }, true);
       }
-      setCommandPrompt('');
-    }, 800);
+    } catch {
+      // Keep local blob URL silently for instant preview when Django is offline
+    } finally {
+      setIsUploading(false);
+    }
   };
 
-  // Add new text layer
-  const handleAddTextLayer = () => {
-    const newId = `layer-text-${Date.now()}`;
+  const handleAddText = () => {
+    const newId = `layer-txt-${Date.now()}`;
+    const isLightGarment = ['#ffffff', '#f8fafc', '#f5f5f4', '#e5e7eb', '#d7ccc8'].includes(
+      selectedColorHex.toLowerCase()
+    );
     const newLayer: DesignLayer = {
       id: newId,
       type: 'text',
-      name: 'Custom Text Element',
-      content: 'CYBERCRAFT',
+      name: 'Custom Text',
+      content: 'YOUR TEXT',
       x: 50,
-      y: 50,
-      width: 160,
-      height: 35,
+      y: 55,
+      width: 180,
+      height: 40,
       rotation: 0,
       scale: 1,
       opacity: 100,
-      color: '#ffffff',
-      fontSize: 18,
+      color: isLightGarment ? '#0f172a' : '#ffffff',
+      fontSize: 20,
       fontFamily: 'Plus Jakarta Sans',
       letterSpacing: 2,
       isVisible: true,
       isLocked: false,
       zIndex: layers.length + 1,
     };
-    setLayers(prev => [...prev, newLayer]);
+    commitSurfaces((prev) => ({
+      ...prev,
+      [selectedSurface]: [...(prev[selectedSurface] || []), newLayer],
+    }));
     setSelectedLayerId(newId);
   };
 
-  // Add new image layer from file upload
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      const objectUrl = URL.createObjectURL(file);
-      const newId = `layer-art-${Date.now()}`;
-      const newLayer: DesignLayer = {
-        id: newId,
-        type: 'image',
-        name: file.name.slice(0, 18),
-        content: objectUrl,
-        x: 50,
-        y: 45,
-        width: 190,
-        height: 190,
-        rotation: 0,
-        scale: 1,
-        opacity: 100,
-        isVisible: true,
-        isLocked: false,
-        zIndex: layers.length + 1,
+  const handleDuplicateLayer = (layer: DesignLayer) => {
+    const copy: DesignLayer = {
+      ...layer,
+      id: `layer-${Date.now()}`,
+      name: `${layer.name} copy`,
+      x: Math.min(86, layer.x + 5),
+      y: Math.min(86, layer.y + 5),
+      zIndex: layers.length + 1,
+    };
+    commitSurfaces((prev) => ({
+      ...prev,
+      [selectedSurface]: [...(prev[selectedSurface] || []), copy],
+    }));
+    setSelectedLayerId(copy.id);
+  };
+
+  const handleDeleteLayer = (layerId: string) => {
+    commitSurfaces((prev) => ({
+      ...prev,
+      [selectedSurface]: (prev[selectedSurface] || []).filter((l) => l.id !== layerId),
+    }));
+    if (selectedLayerId === layerId) setSelectedLayerId(null);
+  };
+
+  const handleReorderLayer = (layerId: string, dir: 'up' | 'down') => {
+    commitSurfaces((prev) => {
+      const sorted = [...(prev[selectedSurface] || [])].sort((a, b) => a.zIndex - b.zIndex);
+      const idx = sorted.findIndex((l) => l.id === layerId);
+      if (idx === -1) return prev;
+      const swapIdx = dir === 'up' ? idx + 1 : idx - 1;
+      if (swapIdx < 0 || swapIdx >= sorted.length) return prev;
+      [sorted[idx], sorted[swapIdx]] = [sorted[swapIdx], sorted[idx]];
+      return {
+        ...prev,
+        [selectedSurface]: sorted.map((l, i) => ({ ...l, zIndex: i + 1 })),
       };
-      setLayers(prev => [...prev, newLayer]);
-      setSelectedLayerId(newId);
+    });
+  };
+
+  const handleCenterSelected = () => {
+    if (!selectedLayer) return;
+    updateLayer(selectedLayer.id, { x: 50, y: 46, rotation: 0 });
+  };
+
+  // Save design to Django backend
+  const handleSaveDesign = async () => {
+    setIsSaving(true);
+    try {
+      const mockupThumb = sceneRef.current?.captureSnapshot() || undefined;
+      await designApi.createDesign({
+        name: activeDesignTitle || `${activeProduct.name} Custom`,
+        product_id: activeProduct.id,
+        thumbnail_url: mockupThumb,
+        metadata: {
+          colorHex: selectedColorHex,
+          colorName: selectedColorObj?.name,
+          material: selectedMaterial,
+          printTechnique: selectedPrintTechnique,
+          size: selectedSize,
+          surfaces: designSurfaces,
+        },
+        surfaces_data: Object.entries(designSurfaces).map(([surfaceName, surfaceLayers]) => ({
+          surface_identifier: surfaceName.toLowerCase(),
+          layers: surfaceLayers,
+        })),
+      });
+      onDesignSaved?.();
+      notify('Design saved to your account.', 'ok');
+    } catch (err: any) {
+      notify(err?.message || 'Sign in with Django running to save designs.', 'err');
+    } finally {
+      setIsSaving(false);
     }
   };
 
+  // Export transparent print artwork PNG (2048×2560)
+  const handleExportPrintPng = async () => {
+    const outCanvas = await composeSurfaceCanvas(layers, undefined, {
+      width: 2048,
+      height: 2560,
+      transparent: true,
+    });
+    const slug = (activeDesignTitle || 'vairo-design').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    downloadDataUrl(outCanvas.toDataURL('image/png'), `${slug}-${selectedSurface.toLowerCase()}-print.png`);
+    notify(`Exported ${selectedSurface} print PNG (2048×2560).`, 'ok');
+  };
+
+  // Export 3D mockup PNG snapshot
+  const handleExportMockupPng = () => {
+    const dataUrl = sceneRef.current?.captureSnapshot();
+    if (!dataUrl) {
+      notify('Switch to Split or 3D view to capture a mockup snapshot.', 'info');
+      return;
+    }
+    const slug = (activeDesignTitle || 'vairo-design').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    downloadDataUrl(dataUrl, `${slug}-3d-mockup.png`);
+    notify('Exported 3D mockup PNG.', 'ok');
+  };
+
+  const handleAddToCartClick = () => {
+    const snap = sceneRef.current?.captureSnapshot();
+    onAddToCart(
+      activeProduct,
+      selectedColorObj?.name || 'Custom',
+      selectedColorHex,
+      selectedSize,
+      activeDesignTitle || 'Custom Design',
+      snap || activeProduct.image
+    );
+  };
+
+  const sortedLayers = [...layers].sort((a, b) => a.zIndex - b.zIndex);
   const totalPrice = activeProduct.basePrice + activeProduct.printPrice;
 
-  return (
-    <div className="flex flex-col lg:flex-row h-full w-full bg-slate-50 text-slate-800 overflow-y-auto lg:overflow-hidden">
-      
-      {/* 1. LEFT PANEL: LAYERS & AI TOOLS */}
-      <div className="w-full lg:w-64 shrink-0 bg-white border-b lg:border-b-0 lg:border-r border-slate-200 flex flex-col overflow-y-visible lg:overflow-y-auto relative z-10 shadow-[4px_0_15px_-5px_rgba(0,0,0,0.05)]">
-        <div className="p-4 space-y-4">
-          {/* Surface Switcher Tabs */}
+  const panelContent = (activeTab: 'add' | 'layers' | 'style' | 'export') => {
+    if (activeTab === 'add') {
+      return (
+        <div className="space-y-4">
           <div>
-            <div className="text-xs font-medium uppercase text-slate-500 mb-2 flex items-center justify-between">
-              <span>Print Area</span>
-              <span className="text-[10px] text-blue-600 font-sans font-semibold">Print Size: 12" × 16"</span>
-            </div>
-            <div className="grid grid-cols-3 gap-1 bg-slate-100 p-1 rounded-lg border border-slate-200">
-              {safeSurfaces.map((surf) => (
-                <button
-                  key={surf}
-                  onClick={() => setSelectedSurface(surf)}
-                  className={`py-1.5 px-2 rounded-md text-xs font-semibold transition-colors ${
-                    selectedSurface === surf
-                      ? 'bg-blue-600 text-white shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200'
-                  }`}
-                >
-                  {surf}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Add Layer Actions */}
-          <div className="space-y-2">
-            <div className="text-xs font-medium uppercase text-slate-500 flex items-center justify-between">
-              <span>Add Elements</span>
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <label className="flex items-center justify-center gap-2 p-2.5 rounded-md bg-white hover:bg-slate-50 border border-slate-300 text-xs font-semibold text-slate-700 cursor-pointer transition-colors shadow-xs group">
-                <Upload className="w-4 h-4 text-blue-600 group-hover:scale-105 transition-transform" />
-                <span>Upload Art</span>
-                <input type="file" accept="image/*" onChange={handleFileUpload} className="hidden" />
-              </label>
-
-              <button
-                onClick={handleAddTextLayer}
-                className="flex items-center justify-center gap-2 p-2.5 rounded-md bg-white hover:bg-slate-50 border border-slate-300 text-xs font-semibold text-slate-700 transition-colors shadow-xs group"
-              >
-                <Type className="w-4 h-4 text-blue-600 group-hover:scale-105 transition-transform" />
-                <span>Add Text</span>
-              </button>
-            </div>
-
-            <button
-              onClick={() => setWorkspace('ai-studio')}
-              className="w-full py-2.5 px-3 rounded-md bg-blue-50 hover:bg-blue-100 border border-blue-200 text-xs font-semibold text-blue-700 flex items-center justify-center gap-2 transition-colors shadow-xs"
-            >
-              <Sparkles className="w-4 h-4 text-blue-600" />
-              <span>Create Art with AI</span>
-            </button>
-          </div>
-
-          {/* AI Quick Fix Tools */}
-          <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-slate-900 flex items-center gap-1.5 font-display">
-                <Wand2 className="w-3.5 h-3.5 text-blue-600" />
-                AI Quick Fix Tools
-              </span>
-              <span className="text-[10px] font-mono text-green-700 bg-green-100 px-1.5 py-0.5 rounded font-semibold">
-                Instant
-              </span>
-            </div>
-
-            <div className="grid grid-cols-2 gap-1.5 text-xs">
-              <button
-                onClick={handleRemoveBackground}
-                disabled={isProcessingAi}
-                className="p-2 rounded-md bg-white hover:bg-slate-100 border border-slate-300 text-left text-slate-700 hover:text-slate-900 transition-colors flex items-center gap-1.5 shadow-xs"
-              >
-                <Scissors className="w-3.5 h-3.5 text-red-500" />
-                <span className="truncate">Remove Background</span>
-              </button>
-
-              <button
-                onClick={handleVectorize}
-                disabled={isProcessingAi}
-                className="p-2 rounded-md bg-white hover:bg-slate-100 border border-slate-300 text-left text-slate-700 hover:text-slate-900 transition-colors flex items-center gap-1.5 shadow-xs"
-              >
-                <Sparkles className="w-3.5 h-3.5 text-blue-600" />
-                <span className="truncate">Sharpen Design</span>
-              </button>
-
-              <button
-                onClick={handleUpscale4X}
-                disabled={isProcessingAi}
-                className="p-2 rounded-md bg-white hover:bg-slate-100 border border-slate-300 text-left text-slate-700 hover:text-slate-900 transition-colors flex items-center gap-1.5 shadow-xs"
-              >
-                <Maximize2 className="w-3.5 h-3.5 text-emerald-600" />
-                <span className="truncate">Boost Quality</span>
-              </button>
-
-              <button
-                onClick={handleSmartCenter}
-                disabled={isProcessingAi}
-                className="p-2 rounded-md bg-white hover:bg-slate-100 border border-slate-300 text-left text-slate-700 hover:text-slate-900 transition-colors flex items-center gap-1.5 shadow-xs"
-              >
-                <Crosshair className="w-3.5 h-3.5 text-blue-600" />
-                <span className="truncate">Center Design</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Design Elements List */}
-          <div className="space-y-2">
-            <div className="text-xs font-medium uppercase text-slate-500 flex items-center justify-between">
-              <span>Design Elements ({layers.length})</span>
-            </div>
-            <div className="space-y-1.5 max-h-48 overflow-y-auto">
-              {layers.map((layer) => (
-                <div
-                  key={layer.id}
-                  onClick={() => setSelectedLayerId(layer.id)}
-                  className={`flex items-center justify-between p-2 rounded-md text-xs cursor-pointer border transition-colors ${
-                    selectedLayerId === layer.id
-                      ? 'bg-blue-50 border-blue-500 text-blue-900 font-medium shadow-xs'
-                      : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                  }`}
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    {layer.type === 'image' ? (
-                      <img src={layer.content} alt={layer.name} className="w-6 h-6 rounded object-cover border border-slate-200" />
-                    ) : (
-                      <div className="w-6 h-6 rounded bg-slate-100 border border-slate-200 flex items-center justify-center font-mono font-bold text-[10px] text-slate-700">
-                        T
-                      </div>
-                    )}
-                    <span className="truncate font-medium">{layer.name}</span>
-                  </div>
-
-                  <div className="flex items-center gap-1 text-slate-400">
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setLayers(prev => prev.map(l => l.id === layer.id ? { ...l, isVisible: !l.isVisible } : l));
-                      }}
-                      className="p-1 hover:text-slate-700"
-                      title={layer.isVisible ? 'Hide layer' : 'Show layer'}
-                    >
-                      {layer.isVisible ? <Eye className="w-3.5 h-3.5 text-slate-600" /> : <EyeOff className="w-3.5 h-3.5 text-red-500" />}
-                    </button>
-
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setLayers(prev => prev.map(l => l.id === layer.id ? { ...l, isLocked: !l.isLocked } : l));
-                      }}
-                      className="p-1 hover:text-slate-700"
-                      title={layer.isLocked ? 'Unlock layer' : 'Lock layer'}
-                    >
-                      {layer.isLocked ? <Lock className="w-3.5 h-3.5 text-amber-500" /> : <Unlock className="w-3.5 h-3.5 text-slate-600" />}
-                    </button>
-
-                    {layers.length > 1 && (
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setLayers(prev => prev.filter(l => l.id !== layer.id));
-                        }}
-                        className="p-1 hover:text-red-600"
-                        title="Delete layer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        {/* AI Assistant Bar */}
-        <div className="p-3 bg-slate-50 border-t border-slate-200 space-y-2">
-          <form onSubmit={handleExecuteNaturalCommand} className="relative">
+            <label className="block text-[11px] font-medium uppercase tracking-wider text-on-surface-variant mb-1.5">
+              Design Title
+            </label>
             <input
               type="text"
-              placeholder="Tell AI what to do: 'make it smaller', 'center it'..."
-              value={commandPrompt}
-              onChange={(e) => setCommandPrompt(e.target.value)}
-              className="w-full pl-8 pr-8 py-2 rounded-md bg-white border border-slate-300 text-xs text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-blue-500 focus:border-blue-500"
+              value={activeDesignTitle}
+              onChange={(e) => onChangeDesignTitle(e.target.value)}
+              placeholder="Name your design"
+              className="w-full h-10 px-3 rounded-lg bg-surface-container-low border border-surface-container-high text-xs text-on-surface"
             />
-            <Terminal className="w-3.5 h-3.5 text-blue-600 absolute left-2.5 top-2.5" />
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <label className="min-h-[44px] flex items-center justify-center gap-2 rounded-lg border border-surface-container-high bg-surface hover:bg-surface-container-low text-xs font-medium text-on-surface cursor-pointer transition-colors">
+              <Upload className="w-4 h-4 text-primary" />
+              <span>{isUploading ? 'Uploading...' : 'Upload Art'}</span>
+              <input type="file" accept="image/*" onChange={handleFileUpload} className="hidden" />
+            </label>
+
             <button
-              type="submit"
-              disabled={isProcessingAi}
-              className="absolute right-1.5 top-1.5 p-1 rounded bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-40"
+              type="button"
+              onClick={handleAddText}
+              className="min-h-[44px] flex items-center justify-center gap-2 rounded-lg border border-surface-container-high bg-surface hover:bg-surface-container-low text-xs font-medium text-on-surface transition-colors"
             >
-              {isProcessingAi ? <RefreshCw className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
+              <Type className="w-4 h-4 text-primary" />
+              <span>Add Text</span>
             </button>
-          </form>
+          </div>
 
-          {commandResponse && (
-            <div className="text-xs font-mono text-green-700 bg-green-50 p-2 rounded-md border border-green-200 flex items-start gap-1.5">
-              <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-              <span>{commandResponse}</span>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* 2. CENTRAL 2D INTERACTIVE WORKSPACE CANVAS */}
-      <div 
-        className="flex-1 min-h-[60vh] lg:min-h-0 flex flex-col relative select-none overflow-hidden bg-slate-100"
-        onMouseMove={handleMouseMove}
-        onMouseUp={handleMouseUp}
-        onMouseLeave={handleMouseUp}
-      >
-        {/* Floating Canvas Tool Bar */}
-        <div className="absolute top-4 left-4 z-20 flex items-center gap-1.5 bg-white/95 backdrop-blur-md p-1.5 rounded-lg border border-slate-200 shadow-sm text-slate-700">
           <button
-            onClick={() => setZoomLevel(prev => Math.max(50, prev - 10))}
-            className="p-1.5 rounded-md text-slate-600 hover:text-slate-900 hover:bg-slate-100"
-            title="Zoom Out"
+            type="button"
+            onClick={() => setWorkspace('ai-studio')}
+            className="w-full min-h-[44px] flex items-center justify-center gap-2 rounded-lg bg-blue-50 hover:bg-blue-100 border border-blue-200 text-xs font-medium text-primary transition-colors"
           >
-            <ZoomOut className="w-4 h-4" />
+            <Sparkles className="w-4 h-4" />
+            <span>Generate with AI Studio</span>
           </button>
-          <span className="text-xs font-mono font-semibold text-slate-900 px-1">
-            {zoomLevel}%
-          </span>
-          <button
-            onClick={() => setZoomLevel(prev => Math.min(180, prev + 10))}
-            className="p-1.5 rounded-md text-slate-600 hover:text-slate-900 hover:bg-slate-100"
-            title="Zoom In"
-          >
-            <ZoomIn className="w-4 h-4" />
-          </button>
-          <div className="w-px h-4 bg-slate-200 mx-1" />
-          <button
-            onClick={() => setShowGrid(!showGrid)}
-            className={`p-1.5 rounded-md transition-colors ${showGrid ? 'bg-blue-50 text-blue-600 font-semibold' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'}`}
-            title="Toggle Alignment Grid"
-          >
-            <Grid className="w-4 h-4" />
-          </button>
-          <button
-            onClick={() => setShowSafeArea(!showSafeArea)}
-            className={`p-1.5 rounded-md transition-colors ${showSafeArea ? 'bg-blue-50 text-blue-600 font-semibold' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'}`}
-            title="Toggle Print Boundary Guide"
-          >
-            <Crosshair className="w-4 h-4" />
-          </button>
-          <button
-            onClick={() => { setZoomLevel(100); }}
-            className="p-1.5 rounded-md text-slate-600 hover:text-slate-900 hover:bg-slate-100"
-            title="Reset Zoom"
-          >
-            <RotateCcw className="w-4 h-4" />
-          </button>
-        </div>
 
-        {/* View in 3D Orbit Quick Button */}
-        <div className="absolute top-4 right-4 z-20">
-          <button
-            onClick={() => setWorkspace('3d-lab')}
-            className="flex items-center gap-2 px-3 py-1.5 rounded-md bg-white hover:bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-800 shadow-xs transition-colors group"
-          >
-            <Box className="w-4 h-4 text-blue-600 group-hover:rotate-12 transition-transform" />
-            <span>Preview in 3D</span>
-          </button>
-        </div>
+          {selectedLayer && (
+            <div className="pt-3 border-t border-surface-container space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-on-surface truncate">
+                  {selectedLayer.name}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleCenterSelected}
+                  className="text-[11px] font-medium text-primary hover:underline inline-flex items-center gap-1"
+                >
+                  <Crosshair className="w-3 h-3" />
+                  Center
+                </button>
+              </div>
 
-        {/* The Stage Container */}
-        <div className="flex-1 flex items-center justify-center p-6 overflow-hidden relative">
-          {/* Subtle Grid overlay */}
-          {showGrid && (
-            <div 
-              className="absolute inset-0 opacity-15 pointer-events-none"
-              style={{
-                backgroundImage: 'radial-gradient(circle, #94a3b8 1px, transparent 1px)',
-                backgroundSize: '24px 24px'
-              }}
-            />
-          )}
-
-          {/* Garment Product Shell with dynamic scale */}
-          <div 
-            className="relative transition-transform duration-100 ease-out flex items-center justify-center"
-            style={{ transform: `scale(${zoomLevel / 100})` }}
-          >
-            {/* Base Product Render with dynamic fabric tint */}
-            <div className="relative w-[480px] h-[580px] flex items-center justify-center pointer-events-none">
-              <img
-                src={activeProduct.image}
-                alt={activeProduct.name}
-                className="w-full h-full object-contain filter drop-shadow-xl"
-              />
-
-              {/* Colorway Overlay Blend to tint garment */}
-              <div 
-                className="absolute inset-0 mix-blend-multiply opacity-55 pointer-events-none rounded-3xl"
-                style={{ backgroundColor: selectedColor.hex }}
-              />
-            </div>
-
-            {/* Print Bed Safe Zone Area (12" × 16" Pro Platen) */}
-            <div 
-              className={`absolute w-[240px] h-[340px] top-[140px] rounded-lg transition-all ${
-                showSafeArea ? 'border-2 border-dashed border-blue-500/70 shadow-inner bg-blue-500/5' : ''
-              }`}
-            >
-              {/* Print Area Info Pill */}
-              {showSafeArea && (
-                <div className="absolute -top-3 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded bg-white text-[10px] font-mono text-blue-700 border border-slate-200 shadow-xs">
-                  Print Area: 12" × 16"
+              {selectedLayer.type === 'text' && (
+                <div className="space-y-2.5">
+                  <input
+                    type="text"
+                    value={selectedLayer.content}
+                    onChange={(e) => updateLayer(selectedLayer.id, { content: e.target.value })}
+                    className="w-full h-9 px-2.5 rounded-lg border border-surface-container-high bg-surface text-xs"
+                    aria-label="Text content"
+                  />
+                  <div className="grid grid-cols-2 gap-2">
+                    <select
+                      aria-label="Font family"
+                      value={selectedLayer.fontFamily || 'Plus Jakarta Sans'}
+                      onChange={(e) => updateLayer(selectedLayer.id, { fontFamily: e.target.value })}
+                      className="h-9 rounded-lg border border-surface-container-high bg-surface px-2 text-xs"
+                    >
+                      {FONT_OPTIONS.map((f) => (
+                        <option key={f} value={f}>{f}</option>
+                      ))}
+                    </select>
+                    <input
+                      type="color"
+                      aria-label="Text color"
+                      value={selectedLayer.color || '#ffffff'}
+                      onChange={(e) => updateLayer(selectedLayer.id, { color: e.target.value })}
+                      className="w-full h-9 rounded-lg border border-surface-container-high bg-surface p-0.5 cursor-pointer"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 text-[11px] text-on-surface-variant">
+                    <label className="space-y-1">
+                      <span>Font size ({selectedLayer.fontSize || 18}px)</span>
+                      <input
+                        type="range"
+                        min={10}
+                        max={48}
+                        value={selectedLayer.fontSize || 18}
+                        onChange={(e) => updateLayer(selectedLayer.id, { fontSize: Number(e.target.value) })}
+                        className="w-full accent-primary"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span>Spacing ({selectedLayer.letterSpacing || 0}px)</span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={14}
+                        value={selectedLayer.letterSpacing || 0}
+                        onChange={(e) => updateLayer(selectedLayer.id, { letterSpacing: Number(e.target.value) })}
+                        className="w-full accent-primary"
+                      />
+                    </label>
+                  </div>
                 </div>
               )}
 
-              {/* Optical Collar Datum Center Line */}
-              {showSafeArea && (
-                <div className="absolute left-1/2 top-0 bottom-0 w-px border-l border-dotted border-blue-400 pointer-events-none" />
-              )}
+              <div className="space-y-2.5 text-[11px] text-on-surface-variant">
+                <label className="block space-y-1">
+                  <span className="flex justify-between tabular-nums">
+                    <span>Scale</span>
+                    <span>{Math.round(selectedLayer.width)} px</span>
+                  </span>
+                  <input
+                    type="range"
+                    min={40}
+                    max={280}
+                    value={selectedLayer.width}
+                    onChange={(e) => {
+                      const nextW = Number(e.target.value);
+                      const ratio = selectedLayer.height / Math.max(1, selectedLayer.width);
+                      updateLayer(selectedLayer.id, { width: nextW, height: Math.max(24, nextW * ratio) });
+                    }}
+                    className="w-full accent-primary"
+                  />
+                </label>
 
-              {/* Render Canvas Layers inside Safe Area */}
-              {layers.filter(l => l.isVisible).map((layer) => {
-                const isSelected = selectedLayerId === layer.id;
+                <label className="block space-y-1">
+                  <span className="flex justify-between tabular-nums">
+                    <span>Rotation</span>
+                    <span>{Math.round(selectedLayer.rotation)}°</span>
+                  </span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={360}
+                    value={selectedLayer.rotation}
+                    onChange={(e) => updateLayer(selectedLayer.id, { rotation: Number(e.target.value) })}
+                    className="w-full accent-primary"
+                  />
+                </label>
+
+                <div className="grid grid-cols-3 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateLayer(selectedLayer.id, { rotation: (selectedLayer.rotation + 270) % 360 })
+                    }
+                    className="py-1.5 rounded-md border border-surface-container-high bg-surface hover:bg-surface-container-low text-on-surface"
+                  >
+                    −90°
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updateLayer(selectedLayer.id, { rotation: 0 })}
+                    className="py-1.5 rounded-md border border-surface-container-high bg-surface hover:bg-surface-container-low text-on-surface"
+                  >
+                    0°
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateLayer(selectedLayer.id, { rotation: (selectedLayer.rotation + 90) % 360 })
+                    }
+                    className="py-1.5 rounded-md border border-surface-container-high bg-surface hover:bg-surface-container-low text-on-surface"
+                  >
+                    +90°
+                  </button>
+                </div>
+
+                <label className="block space-y-1">
+                  <span className="flex justify-between tabular-nums">
+                    <span>Opacity</span>
+                    <span>{selectedLayer.opacity}%</span>
+                  </span>
+                  <input
+                    type="range"
+                    min={15}
+                    max={100}
+                    value={selectedLayer.opacity}
+                    onChange={(e) => updateLayer(selectedLayer.id, { opacity: Number(e.target.value) })}
+                    className="w-full accent-primary"
+                  />
+                </label>
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    if (activeTab === 'layers') {
+      return (
+        <div className="space-y-2">
+          <div className="flex items-center justify-between text-[11px] uppercase tracking-wider text-on-surface-variant">
+            <span>{selectedSurface} Layers ({sortedLayers.length})</span>
+            {sortedLayers.length > 0 && (
+              <button
+                type="button"
+                onClick={handleResetSurface}
+                className="text-red-600 hover:underline normal-case font-medium"
+              >
+                Clear surface
+              </button>
+            )}
+          </div>
+          {sortedLayers.length === 0 ? (
+            <p className="text-xs text-on-surface-variant py-6 text-center border border-dashed border-surface-container-high rounded-xl">
+              No layers on {selectedSurface}. Upload artwork or add text to begin.
+            </p>
+          ) : (
+            <div className="space-y-1.5">
+              {[...sortedLayers].reverse().map((layer) => {
+                const active = layer.id === selectedLayerId;
                 return (
                   <div
                     key={layer.id}
-                    onMouseDown={(e) => handleMouseDown(e, layer.id)}
-                    className={`absolute cursor-move select-none transition-shadow ${
-                      isSelected ? 'ring-2 ring-blue-600 shadow-md' : ''
+                    onClick={() => setSelectedLayerId(layer.id)}
+                    className={`p-2 rounded-lg border flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                      active
+                        ? 'bg-blue-50 border-primary text-on-surface'
+                        : 'bg-surface border-surface-container-high text-on-surface-variant hover:bg-surface-container-low'
                     }`}
-                    style={{
-                      left: `${layer.x}%`,
-                      top: `${layer.y}%`,
-                      width: `${layer.width}px`,
-                      height: `${layer.height}px`,
-                      transform: `translate(-50%, -50%) rotate(${layer.rotation}deg)`,
-                      opacity: layer.opacity / 100,
-                      zIndex: layer.zIndex,
-                    }}
                   >
-                    {layer.type === 'image' ? (
-                      <img
-                        src={layer.content}
-                        alt={layer.name}
-                        className="w-full h-full object-contain pointer-events-none"
-                      />
-                    ) : (
-                      <div
-                        className="w-full h-full flex items-center justify-center font-bold text-center select-none"
-                        style={{
-                          color: layer.color || '#ffffff',
-                          fontSize: `${layer.fontSize}px`,
-                          fontFamily: layer.fontFamily,
-                          letterSpacing: `${layer.letterSpacing}px`,
-                        }}
-                      >
-                        {layer.content}
-                      </div>
-                    )}
-
-                    {/* Active Transform Handles when selected */}
-                    {isSelected && !layer.isLocked && (
-                      <>
-                        <div className="absolute -top-1.5 -left-1.5 w-3 h-3 rounded-full bg-blue-600 border-2 border-white shadow" />
-                        <div className="absolute -top-1.5 -right-1.5 w-3 h-3 rounded-full bg-blue-600 border-2 border-white shadow" />
-                        <div className="absolute -bottom-1.5 -left-1.5 w-3 h-3 rounded-full bg-blue-600 border-2 border-white shadow" />
-                        <div className="absolute -bottom-1.5 -right-1.5 w-3 h-3 rounded-full bg-blue-600 border-2 border-white shadow" />
-
-                        {/* Top Rotation Anchor Handle */}
-                        <div className="absolute -top-6 left-1/2 -translate-x-1/2 w-4 h-4 rounded-full bg-blue-600 text-white flex items-center justify-center shadow cursor-grab">
-                          <RotateCw className="w-2.5 h-2.5 font-black" />
+                    <div className="flex items-center gap-2 min-w-0">
+                      {layer.type === 'image' ? (
+                        <img
+                          src={layer.content}
+                          alt={layer.name}
+                          className="w-7 h-7 rounded object-cover border border-surface-container-high shrink-0 bg-surface-container"
+                        />
+                      ) : (
+                        <div className="w-7 h-7 rounded bg-surface-container flex items-center justify-center text-xs font-bold shrink-0">
+                          T
                         </div>
-                      </>
-                    )}
+                      )}
+                      <span className="text-xs font-medium truncate text-on-surface">{layer.name}</span>
+                    </div>
+
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={(e) => { e.stopPropagation(); handleReorderLayer(layer.id, 'up'); }}
+                        className="p-1 hover:text-on-surface"
+                        aria-label="Bring layer forward"
+                      >
+                        <ArrowUp className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => { e.stopPropagation(); handleReorderLayer(layer.id, 'down'); }}
+                        className="p-1 hover:text-on-surface"
+                        aria-label="Send layer backward"
+                      >
+                        <ArrowDown className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          updateLayer(layer.id, { isVisible: !layer.isVisible });
+                        }}
+                        className="p-1 hover:text-on-surface"
+                        aria-label={layer.isVisible ? 'Hide layer' : 'Show layer'}
+                      >
+                        {layer.isVisible ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5 text-red-500" />}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          updateLayer(layer.id, { isLocked: !layer.isLocked });
+                        }}
+                        className="p-1 hover:text-on-surface"
+                        aria-label={layer.isLocked ? 'Unlock layer' : 'Lock layer'}
+                      >
+                        {layer.isLocked ? <Lock className="w-3.5 h-3.5 text-amber-600" /> : <Unlock className="w-3.5 h-3.5" />}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => { e.stopPropagation(); handleDuplicateLayer(layer); }}
+                        className="p-1 hover:text-on-surface"
+                        aria-label="Duplicate layer"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => { e.stopPropagation(); handleDeleteLayer(layer.id); }}
+                        className="p-1 hover:text-red-600"
+                        aria-label="Delete layer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
                 );
               })}
             </div>
-          </div>
+          )}
         </div>
+      );
+    }
 
-        {/* Bottom Floating Info Banner */}
-        <div className="px-6 py-2.5 bg-white/95 backdrop-blur-md border-t border-slate-200 flex items-center justify-between text-xs text-slate-600">
-          <div className="flex items-center gap-4">
-            <span className="flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-green-500" />
-              Side: <strong className="text-slate-900">{selectedSurface}</strong>
-            </span>
-            <span className="hidden sm:inline text-slate-300">|</span>
-            <span className="hidden sm:inline text-slate-600 font-mono">
-              Print-Ready Color Profile
-            </span>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <span className="text-xs text-blue-600 font-mono font-medium">Drag elements to reposition</span>
-          </div>
-        </div>
-      </div>
-
-      {/* 3. RIGHT PANEL: PRODUCT BUILDER & SETTINGS */}
-      <div className="w-full lg:w-80 shrink-0 border-t lg:border-t-0 lg:border-l border-slate-200 overflow-y-visible lg:overflow-y-auto flex flex-col bg-white shadow-[-4px_0_15px_-5px_rgba(0,0,0,0.05)] relative z-10">
-        <div className="p-4 space-y-4">
-          {/* Header Product Brief */}
-          <div className="border-b border-slate-200 pb-3">
-            <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-blue-600">
-              Premium Quality
-            </span>
-            <h2 className="text-sm font-bold text-slate-900 mt-0.5">
-              {activeProduct.name}
-            </h2>
-            <p className="text-xs text-slate-500 mt-1">
-              {activeProduct.description}
-            </p>
-          </div>
-
-          {/* Garment Colorways Selection */}
+    if (activeTab === 'style') {
+      return (
+        <div className="space-y-4">
           <div className="space-y-2">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-medium text-slate-700 uppercase">Color</span>
-              <span className="font-semibold text-slate-900">{selectedColor.name}</span>
+              <span className="font-medium text-on-surface-variant uppercase text-[11px] tracking-wider">Color</span>
+              <span className="text-on-surface font-medium">{selectedColorObj?.name || selectedColorHex}</span>
             </div>
-            <div className="grid grid-cols-4 gap-2">
-              {safeColors.map((c) => (
+            <div className="flex flex-wrap gap-2">
+              {safeColors.map((c) => {
+                const active = c.hex.toLowerCase() === selectedColorHex.toLowerCase();
+                return (
+                  <button
+                    key={c.name}
+                    type="button"
+                    onClick={() => onChangeColorHex(c.hex)}
+                    title={c.name}
+                    aria-label={`Select color ${c.name}`}
+                    className={`w-8 h-8 rounded-full border transition-transform ${
+                      active ? 'border-primary ring-2 ring-primary/35 scale-110' : 'border-slate-300'
+                    }`}
+                    style={{ backgroundColor: c.hex }}
+                  />
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <span className="block text-[11px] uppercase tracking-wider text-on-surface-variant font-medium">
+              Material
+            </span>
+            <div className="grid grid-cols-3 gap-1.5">
+              {(['cotton', 'fleece', 'canvas', 'polyester', 'ceramic'] as GarmentMaterialType[]).map((m) => (
                 <button
-                  key={c.name}
-                  onClick={() => setSelectedColor(c)}
-                  className={`p-1.5 rounded-lg border flex flex-col items-center gap-1 transition-all ${
-                    selectedColor.name === c.name
-                      ? 'border-blue-600 bg-blue-50 ring-1 ring-blue-500 shadow-xs'
-                      : 'border-slate-200 bg-white hover:bg-slate-50'
+                  key={m}
+                  type="button"
+                  onClick={() => onChangeMaterial(m)}
+                  className={`min-h-[38px] rounded-lg border text-xs font-medium capitalize transition-colors ${
+                    selectedMaterial === m
+                      ? 'bg-primary text-white border-primary'
+                      : 'bg-surface border-surface-container-high text-on-surface hover:bg-surface-container-low'
                   }`}
-                  title={c.name}
                 >
-                  <span className={`w-5 h-5 rounded-full border border-slate-300 ${c.bgClass}`} />
-                  <span className="text-[10px] text-slate-700 truncate w-full text-center">
-                    {c.name.split(' ')[0]}
-                  </span>
+                  {m}
                 </button>
               ))}
             </div>
           </div>
 
-          {/* Garment Size Selection */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-medium text-slate-700 uppercase">Size</span>
-              <span className="text-xs text-blue-600 hover:underline cursor-pointer">Size Guide</span>
+          <div className="space-y-1.5">
+            <span className="block text-[11px] uppercase tracking-wider text-on-surface-variant font-medium">
+              Print finish
+            </span>
+            <div className="grid grid-cols-2 gap-1.5">
+              {(['dtg', 'puff', 'embroidery', 'foil'] as PrintTechniqueType[]).map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  onClick={() => onChangePrintTechnique(t)}
+                  className={`min-h-[38px] rounded-lg border text-xs font-medium uppercase transition-colors ${
+                    selectedPrintTechnique === t
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-surface border-surface-container-high text-on-surface hover:bg-surface-container-low'
+                  }`}
+                >
+                  {t}
+                </button>
+              ))}
             </div>
-            <div className="flex items-center gap-1.5">
+          </div>
+
+          <div className="space-y-1.5">
+            <span className="block text-[11px] uppercase tracking-wider text-on-surface-variant font-medium">
+              Size
+            </span>
+            <div className="flex flex-wrap gap-1.5">
               {safeSizes.map((s) => (
                 <button
                   key={s}
+                  type="button"
                   onClick={() => setSelectedSize(s)}
-                  className={`flex-1 py-1.5 rounded-md text-xs font-semibold font-mono transition-colors ${
+                  className={`min-h-[38px] min-w-[42px] px-2.5 rounded-lg border font-mono text-xs font-medium transition-colors ${
                     selectedSize === s
-                      ? 'bg-blue-600 text-white shadow-xs'
-                      : 'bg-slate-50 text-slate-700 hover:bg-slate-100 border border-slate-200'
+                      ? 'bg-primary text-white border-primary'
+                      : 'bg-surface border-surface-container-high text-on-surface hover:bg-surface-container-low'
                   }`}
                 >
                   {s}
@@ -737,182 +921,380 @@ export const CustomizationStudioView: React.FC<CustomizationStudioViewProps> = (
               ))}
             </div>
           </div>
+        </div>
+      );
+    }
 
-          {/* Selected Layer Fine Inspector */}
-          {selectedLayer ? (
-            <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
-                    <Sliders className="w-3.5 h-3.5 text-blue-600" />
-                    Edit: {selectedLayer.name}
-                  </span>
-                  <span className="text-[10px] font-mono text-slate-500 uppercase">
-                    {selectedLayer.type}
-                  </span>
+    return (
+      <div className="space-y-2.5">
+        <button
+          type="button"
+          onClick={handleSaveDesign}
+          disabled={isSaving}
+          className="w-full min-h-[44px] rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
+        >
+          <Save className="w-4 h-4" />
+          <span>{isSaving ? 'Saving...' : 'Save Design to Account'}</span>
+        </button>
+        <button
+          type="button"
+          onClick={handleExportPrintPng}
+          className="w-full min-h-[44px] rounded-lg border border-surface-container-high bg-surface hover:bg-surface-container-low text-on-surface text-xs font-medium flex items-center justify-center gap-2 transition-colors"
+        >
+          <Download className="w-4 h-4 text-primary" />
+          <span>Export {selectedSurface} Print PNG</span>
+        </button>
+        <button
+          type="button"
+          onClick={handleExportMockupPng}
+          className="w-full min-h-[44px] rounded-lg border border-surface-container-high bg-surface hover:bg-surface-container-low text-on-surface text-xs font-medium flex items-center justify-center gap-2 transition-colors"
+        >
+          <Camera className="w-4 h-4 text-primary" />
+          <span>Export 3D Mockup PNG</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setWorkspace('3d-lab')}
+          className="w-full min-h-[44px] rounded-lg border border-surface-container-high bg-surface hover:bg-surface-container-low text-on-surface text-xs font-medium flex items-center justify-center gap-2 transition-colors"
+        >
+          <Box className="w-4 h-4 text-primary" />
+          <span>Open Fullscreen 3D Lab</span>
+        </button>
+      </div>
+    );
+  };
+
+  return (
+    <div
+      className="flex flex-col h-full w-full bg-surface-container-low overflow-hidden"
+      onPointerMove={handlePointerMove}
+      onPointerUp={endDrag}
+      onPointerCancel={endDrag}
+    >
+      {/* Top Studio Toolbar */}
+      <div className="shrink-0 h-13 px-3 sm:px-5 bg-surface border-b border-surface-container-high flex items-center justify-between gap-2 overflow-x-auto">
+        <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center bg-surface-container p-0.5 rounded-lg">
+            {(['Front', 'Back'] as const).map((surf) => (
+              <button
+                key={surf}
+                type="button"
+                onClick={() => handleSelectSurface(surf)}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                  selectedSurface === surf
+                    ? 'bg-primary text-white'
+                    : 'text-on-surface-variant hover:text-on-surface'
+                }`}
+              >
+                {surf}
+              </button>
+            ))}
+          </div>
+
+          <div className="h-5 w-px bg-surface-container-high hidden sm:block" />
+
+          <button
+            type="button"
+            onClick={handleUndo}
+            disabled={past.length === 0}
+            className="p-2 rounded-lg text-on-surface-variant hover:text-on-surface hover:bg-surface-container disabled:opacity-35 transition-colors"
+            title="Undo (Ctrl+Z)"
+            aria-label="Undo"
+          >
+            <Undo2 className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={handleRedo}
+            disabled={future.length === 0}
+            className="p-2 rounded-lg text-on-surface-variant hover:text-on-surface hover:bg-surface-container disabled:opacity-35 transition-colors"
+            title="Redo (Ctrl+Shift+Z)"
+            aria-label="Redo"
+          >
+            <Redo2 className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowGrid((g) => !g)}
+            className={`hidden sm:inline-flex p-2 rounded-lg transition-colors ${
+              showGrid ? 'bg-blue-50 text-primary' : 'text-on-surface-variant hover:text-on-surface'
+            }`}
+            title="Toggle grid"
+            aria-label="Toggle alignment grid"
+          >
+            <Grid className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowSafeArea((s) => !s)}
+            className={`hidden sm:inline-flex p-2 rounded-lg transition-colors ${
+              showSafeArea ? 'bg-blue-50 text-primary' : 'text-on-surface-variant hover:text-on-surface'
+            }`}
+            title="Toggle print safe area"
+            aria-label="Toggle print safe zone"
+          >
+            <Crosshair className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Center view switcher (Split / 2D / 3D) */}
+        <div className="flex items-center bg-surface-container p-0.5 rounded-lg shrink-0">
+          {(
+            [
+              { id: '2d', label: '2D' },
+              { id: 'split', label: 'Split' },
+              { id: '3d', label: '3D' },
+            ] as const
+          ).map((mode) => (
+            <button
+              key={mode.id}
+              type="button"
+              onClick={() => setViewMode(mode.id)}
+              className={`px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                viewMode === mode.id
+                  ? 'bg-surface text-on-surface shadow-xs'
+                  : 'text-on-surface-variant hover:text-on-surface'
+              }`}
+            >
+              {mode.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Right Actions */}
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleSaveDesign}
+            disabled={isSaving}
+            className="hidden sm:inline-flex h-9 px-3 rounded-lg border border-surface-container-high bg-surface hover:bg-surface-container-low text-xs font-medium text-on-surface items-center gap-1.5 transition-colors disabled:opacity-50"
+          >
+            <Save className="w-3.5 h-3.5 text-primary" />
+            <span>{isSaving ? 'Saving' : 'Save'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleAddToCartClick}
+            className="h-9 px-3.5 rounded-lg bg-primary hover:bg-primary-container text-white text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+          >
+            <ShoppingBag className="w-3.5 h-3.5" />
+            <span className="tabular-nums">${totalPrice.toFixed(2)}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Main Split Workspace */}
+      <div className="flex-1 flex min-h-0 overflow-hidden relative">
+        {/* Desktop Left Sidebar Controls */}
+        <aside className="hidden lg:flex w-72 shrink-0 flex-col bg-surface border-r border-surface-container-high overflow-y-auto p-4 space-y-6">
+          {panelContent('add')}
+          <div className="pt-4 border-t border-surface-container">{panelContent('layers')}</div>
+          <div className="pt-4 border-t border-surface-container">{panelContent('style')}</div>
+          <div className="pt-4 border-t border-surface-container">{panelContent('export')}</div>
+        </aside>
+
+        {/* Central Stage: 2D Interactive Platen + Live 3D WebGL Preview */}
+        <div className="flex-1 grid min-w-0 min-h-0 overflow-hidden"
+          style={{
+            gridTemplateColumns:
+              viewMode === 'split'
+                ? 'repeat(auto-fit, minmax(290px, 1fr))'
+                : '1fr',
+          }}
+        >
+          {/* 2D Artwork Platen */}
+          {(viewMode === '2d' || viewMode === 'split') && (
+            <div className="relative flex flex-col items-center justify-center p-4 sm:p-6 bg-slate-100 border-b lg:border-b-0 lg:border-r border-surface-container-high min-h-[260px] overflow-hidden">
+              <span className="absolute top-3 left-3 text-[11px] font-mono text-slate-500">
+                {selectedSurface} · {manifest.printAreaLabel}
+              </span>
+
+              <div
+                ref={platenRef}
+                onPointerDown={() => setSelectedLayerId(null)}
+                className="relative w-full max-w-[300px] aspect-[4/5] rounded-xl overflow-visible shadow-sm border border-slate-300 select-none"
+                style={{
+                  backgroundColor: selectedColorHex,
+                  touchAction: 'none',
+                }}
+              >
+                {showGrid && (
+                  <div
+                    className="pointer-events-none absolute inset-0 opacity-20 rounded-xl"
+                    style={{
+                      backgroundImage: 'radial-gradient(circle, #94a3b8 1px, transparent 1px)',
+                      backgroundSize: '20px 20px',
+                    }}
+                  />
+                )}
+
+                {showSafeArea && (
+                  <div className="pointer-events-none absolute inset-3 border border-dashed border-blue-400/75 rounded-lg" />
+                )}
+
+                {sortedLayers
+                  .filter((l) => l.isVisible)
+                  .map((layer) => {
+                    const isSelected = layer.id === selectedLayerId;
+                    return (
+                      <div
+                        key={layer.id}
+                        onPointerDown={(e) => beginDrag(e, layer, 'move')}
+                        style={{
+                          left: `${layer.x}%`,
+                          top: `${layer.y}%`,
+                          width: `${layer.width}px`,
+                          height: `${layer.height}px`,
+                          transform: `translate(-50%, -50%) rotate(${layer.rotation || 0}deg)`,
+                          opacity: (layer.opacity ?? 100) / 100,
+                          zIndex: layer.zIndex,
+                          touchAction: 'none',
+                        }}
+                        className={`absolute flex items-center justify-center ${
+                          layer.isLocked ? 'cursor-not-allowed' : 'cursor-move'
+                        } ${isSelected ? 'ring-2 ring-primary' : ''}`}
+                      >
+                        {layer.type === 'image' ? (
+                          <img
+                            src={layer.content}
+                            alt={layer.name}
+                            draggable={false}
+                            className="w-full h-full object-contain pointer-events-none"
+                          />
+                        ) : (
+                          <span
+                            className="w-full text-center font-bold leading-tight pointer-events-none whitespace-pre-wrap"
+                            style={{
+                              color: layer.color || '#ffffff',
+                              fontSize: `${layer.fontSize || 18}px`,
+                              fontFamily: layer.fontFamily || 'Plus Jakarta Sans',
+                              letterSpacing: `${layer.letterSpacing || 0}px`,
+                            }}
+                          >
+                            {layer.content}
+                          </span>
+                        )}
+
+                        {isSelected && !layer.isLocked && (
+                          <>
+                            <button
+                              type="button"
+                              aria-label="Rotate layer"
+                              onPointerDown={(e) => beginDrag(e, layer, 'rotate')}
+                              className="absolute -top-7 left-1/2 -translate-x-1/2 w-6 h-6 rounded-full bg-primary text-white flex items-center justify-center shadow cursor-grab active:cursor-grabbing"
+                              style={{ touchAction: 'none' }}
+                            >
+                              <RotateCw className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label="Resize layer"
+                              onPointerDown={(e) => beginDrag(e, layer, 'resize')}
+                              className="absolute -bottom-2.5 -right-2.5 w-5 h-5 rounded-full bg-primary border-2 border-white shadow cursor-nwse-resize"
+                              style={{ touchAction: 'none' }}
+                            />
+                          </>
+                        )}
+                      </div>
+                    );
+                  })}
               </div>
-
-              {/* Text Layer Controls */}
-              {selectedLayer.type === 'text' && (
-                <div className="space-y-2">
-                  <div>
-                    <label className="block text-[10px] font-mono text-slate-600 mb-1">Your Text</label>
-                    <input
-                      type="text"
-                      value={selectedLayer.content}
-                      onChange={(e) => updateSelectedLayer({ content: e.target.value })}
-                      className="w-full px-2.5 py-1.5 rounded-md bg-white border border-slate-300 text-xs text-slate-900 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                    />
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className="block text-[10px] font-mono text-slate-600 mb-1">Text Color</label>
-                      <input
-                        type="color"
-                        value={selectedLayer.color || '#ffffff'}
-                        onChange={(e) => updateSelectedLayer({ color: e.target.value })}
-                        className="w-full h-8 rounded-md bg-white border border-slate-300 cursor-pointer"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-mono text-slate-600 mb-1">Text Size</label>
-                      <input
-                        type="number"
-                        min="10"
-                        max="48"
-                        value={selectedLayer.fontSize || 14}
-                        onChange={(e) => updateSelectedLayer({ fontSize: Number(e.target.value) })}
-                        className="w-full px-2.5 py-1.5 rounded-md bg-white border border-slate-300 text-xs text-slate-900"
-                      />
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* Size Scale Slider */}
-              <div className="space-y-1">
-                <div className="flex items-center justify-between text-[10px] font-mono text-slate-600">
-                  <span>Size</span>
-                  <span>{Math.round(selectedLayer.width)} px</span>
-                </div>
-                <input
-                  type="range"
-                  min="80"
-                  max="320"
-                  value={selectedLayer.width}
-                  onChange={(e) => {
-                    const w = Number(e.target.value);
-                    updateSelectedLayer({ width: w, height: w });
-                  }}
-                  className="w-full accent-blue-600"
-                />
-              </div>
-
-              {/* Rotation Slider */}
-              <div className="space-y-1">
-                <div className="flex items-center justify-between text-[10px] font-mono text-slate-600">
-                  <span>Rotation</span>
-                  <span>{selectedLayer.rotation}°</span>
-                </div>
-                <input
-                  type="range"
-                  min="0"
-                  max="360"
-                  value={selectedLayer.rotation}
-                  onChange={(e) => updateSelectedLayer({ rotation: Number(e.target.value) })}
-                  className="w-full accent-blue-600"
-                />
-              </div>
-
-              {/* Opacity Slider */}
-              <div className="space-y-1">
-                <div className="flex items-center justify-between text-[10px] font-mono text-slate-600">
-                  <span>Transparency</span>
-                  <span>{selectedLayer.opacity}%</span>
-                </div>
-                <input
-                  type="range"
-                  min="20"
-                  max="100"
-                  value={selectedLayer.opacity}
-                  onChange={(e) => updateSelectedLayer({ opacity: Number(e.target.value) })}
-                  className="w-full accent-blue-600"
-                />
-              </div>
-            </div>
-          ) : (
-            <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 text-center text-xs text-slate-500">
-              Select a layer on the canvas to inspect transforms.
             </div>
           )}
 
-          {/* Print Quality Check Widget */}
-          <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
-                <ShieldCheck className="w-4 h-4 text-green-600" />
-                Print Quality
+          {/* Live 3D WebGL Preview */}
+          {(viewMode === '3d' || viewMode === 'split') && (
+            <div className="relative bg-[#eef2f6] min-h-[260px] overflow-hidden">
+              <ProductScene3D
+                ref={sceneRef}
+                product={activeProduct}
+                colorHex={selectedColorHex}
+                materialType={selectedMaterial}
+                printTechnique={selectedPrintTechnique}
+                lightingPreset={lightingPreset}
+                frontCanvas={frontCanvas}
+                backCanvas={backCanvas}
+                textureRevision={textureRevision}
+              />
+              <span className="pointer-events-none absolute top-3 left-3 text-[11px] font-mono text-slate-600">
+                Live 3D Preview · Drag to rotate
               </span>
-              <span className="text-xs font-mono font-bold text-green-700">98 / 100</span>
+              <button
+                type="button"
+                onClick={() => sceneRef.current?.setCameraPreset('reset')}
+                className="absolute top-2.5 right-2.5 p-2 rounded-lg bg-white border border-slate-200 text-slate-700 hover:bg-slate-50"
+                title="Reset 3D view"
+                aria-label="Reset 3D camera"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
             </div>
-
-            <div className="space-y-1 text-xs text-slate-600">
-              <div className="flex justify-between">
-                <span>Image Quality:</span>
-                <span className="font-mono text-slate-900">High (Optimal)</span>
-              </div>
-              <div className="flex justify-between">
-                <span>Position:</span>
-                <span className="font-mono text-green-700">Safe ✓</span>
-              </div>
-              <div className="flex justify-between">
-                <span>Color Quality:</span>
-                <span className="font-mono text-slate-900">Ready ✓</span>
-              </div>
-            </div>
-
-            <button
-              onClick={onOpenPrintReadyModal}
-              className="w-full mt-1 py-1.5 rounded-md bg-white hover:bg-slate-100 border border-slate-300 text-xs font-semibold text-blue-600 flex items-center justify-center gap-1.5 transition-colors shadow-xs"
-            >
-              <Sparkles className="w-3.5 h-3.5 text-blue-600" />
-              <span>View Full Quality Report</span>
-            </button>
-          </div>
+          )}
         </div>
 
-        {/* Pricing Summary & Checkout Button */}
-        <div className="p-4 bg-slate-50 border-t border-slate-200 space-y-3">
-          <div className="space-y-1 text-xs">
-            <div className="flex justify-between text-slate-600">
-              <span>Product ({selectedSize})</span>
-              <span className="font-mono text-slate-900">${activeProduct.basePrice.toFixed(2)}</span>
-            </div>
-            <div className="flex justify-between text-slate-600">
-              <span>Custom Print</span>
-              <span className="font-mono text-slate-900">${activeProduct.printPrice.toFixed(2)}</span>
-            </div>
-            <div className="flex justify-between pt-1 border-t border-slate-200 text-sm font-bold text-slate-900">
-              <span>Total</span>
-              <span className="text-blue-600 font-mono">${totalPrice.toFixed(2)}</span>
-            </div>
-          </div>
-
-          <button
-            onClick={() => {
-              onAddToCart(
-                activeProduct,
-                selectedColor.name,
-                selectedColor.hex,
-                selectedSize,
-                selectedLayer?.name || 'Custom Artwork',
-                selectedLayer?.content || activeProduct.image
-              );
-            }}
-            className="w-full py-2.5 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold uppercase tracking-wider transition-colors flex items-center justify-center gap-2 shadow-xs"
+        {/* Inline status toast */}
+        {statusNotice && (
+          <div
+            role="status"
+            className={`absolute top-4 right-4 z-40 px-3.5 py-2 rounded-lg text-xs font-medium shadow-lg flex items-center gap-2 ${
+              statusNotice.tone === 'err'
+                ? 'bg-red-700 text-white'
+                : statusNotice.tone === 'info'
+                  ? 'bg-slate-800 text-white'
+                  : 'bg-emerald-700 text-white'
+            }`}
           >
-            <ShoppingBag className="w-4 h-4 text-white" />
-            <span>Add to Cart</span>
-          </button>
+            <Check className="w-3.5 h-3.5 shrink-0" />
+            <span>{statusNotice.text}</span>
+          </div>
+        )}
+      </div>
+
+      {/* Mobile Collapsible Bottom Tool Dock */}
+      <div className="lg:hidden shrink-0 bg-surface border-t border-surface-container-high">
+        {mobilePanel && (
+          <div className="max-h-60 overflow-y-auto p-4 border-b border-surface-container">
+            <div className="flex items-center justify-between mb-3">
+              <span className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
+                {mobilePanel}
+              </span>
+              <button
+                type="button"
+                onClick={() => setMobilePanel(null)}
+                className="p-1 text-on-surface-variant"
+                aria-label="Close panel"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {panelContent(mobilePanel)}
+          </div>
+        )}
+        <div className="grid grid-cols-4">
+          {(
+            [
+              { id: 'add', label: 'Add', icon: Upload },
+              { id: 'layers', label: 'Layers', icon: Layers },
+              { id: 'style', label: 'Style', icon: Palette },
+              { id: 'export', label: 'Export', icon: Download },
+            ] as const
+          ).map((tab) => {
+            const Icon = tab.icon;
+            const active = mobilePanel === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setMobilePanel(active ? null : tab.id)}
+                className={`min-h-[52px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
+                  active ? 'text-primary bg-blue-50/70' : 'text-on-surface-variant'
+                }`}
+              >
+                <Icon className="w-4 h-4" />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
         </div>
       </div>
     </div>

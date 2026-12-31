@@ -64,8 +64,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const hasCustomItems = items.some(i => (i.printFee || 0) > 0 || !!i.designTitle);
   const codRules: PaymentOptionsRule = evaluatePaymentRules(hasCustomItems, grandTotal);
 
+  const [checkoutError, setCheckoutError] = useState<string | null>(null);
+
   const handleCompleteOrder = async () => {
     setIsSubmitting(true);
+    setCheckoutError(null);
     try {
       const order = await orderApi.checkout({
         shipping_address: {
@@ -77,10 +80,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           state: shippingInfo.state,
           zip: shippingInfo.zip,
         },
+        shipping_method_code: deliverySpeed,
         shipping_fee: shippingCost,
       });
 
-      const backendOrderNum = order.order_number || `#CC-${Math.floor(1000 + Math.random() * 9000)}`;
+      const backendOrderNum = order.order_number || '';
       setOrderNumber(backendOrderNum);
 
       if (order.id) {
@@ -94,13 +98,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       setIsSubmitting(false);
       setStep(5);
       onOrderPlaced(backendOrderNum);
-    } catch (err) {
-      console.warn('Backend order checkout fallback to local completion:', err);
-      const fallbackId = `#CC-${Math.floor(1000 + Math.random() * 9000)}`;
-      setOrderNumber(fallbackId);
+    } catch (err: any) {
+      console.error('Backend order checkout error:', err);
+      setCheckoutError(err?.message || 'Unable to place your order. Please sign in and try again.');
       setIsSubmitting(false);
-      setStep(5);
-      onOrderPlaced(fallbackId);
     }
   };
 
@@ -403,6 +404,12 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   </span>
                 </label>
               </div>
+              {checkoutError && (
+                <div className="p-3 bg-red-50 border border-red-200 rounded-xl flex items-center gap-2 text-red-700 text-xs font-medium">
+                  <AlertCircle className="w-4 h-4 shrink-0 text-red-500" />
+                  <span>{checkoutError}</span>
+                </div>
+              )}
             </div>
           )}
 

@@ -1,0 +1,22 @@
+import { initializeApp, getApps, getApp } from 'firebase/app';
+import { getAuth, GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
+import firebaseConfig from '../../../firebase-applet-config.json';
+
+const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
+export const auth = getAuth(app);
+export const googleAuthProvider = new GoogleAuthProvider();
+
+export const signInWithGoogle = () => signInWithPopup(auth, googleAuthProvider);
+export const logOut = () => signOut(auth);
+
+export async function getFreshIdToken(): Promise<string | null> {
+  await auth.authStateReady();
+  const user = auth.currentUser;
+  if (!user) return null;
+  try {
+    return await user.getIdToken();
+  } catch (err) {
+    console.warn('Failed to acquire Firebase ID token:', err);
+    return null;
+  }
+}

@@ -28,6 +28,7 @@ import {
 import { PRODUCTS_CATALOG } from '../data/mockData';
 import { ProductItem, DetailedVendorProduct, VendorVariantStock } from '../types';
 import { fetchProductsApi, deleteProductApi } from '../services/api';
+import { LoadingSkeleton, EmptyState, ErrorBanner } from '../components/ui/StatePanel';
 
 export const VendorProductsView: React.FC<{ setWorkspace?: (ws: any) => void }> = ({ setWorkspace }) => {
   const [products, setProducts] = useState<DetailedVendorProduct[]>([]);
@@ -35,8 +36,12 @@ export const VendorProductsView: React.FC<{ setWorkspace?: (ws: any) => void }> 
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [selectedStatus, setSelectedStatus] = useState<string>('ALL');
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const loadProducts = async () => {
+    setIsLoading(true);
+    setLoadError(null);
     try {
       const prods = await fetchProductsApi();
       if (Array.isArray(prods)) {
@@ -78,12 +83,14 @@ export const VendorProductsView: React.FC<{ setWorkspace?: (ws: any) => void }> 
           setProducts([]);
           localStorage.removeItem('vendor_products');
         }
+        setIsLoading(false);
         return;
       }
     } catch (e) {
       console.error('API fetch failed, falling back to localStorage', e);
+      setLoadError('Unable to reach Django API. Showing cached local inventory if available.');
     }
-    
+
     // Fallback to localStorage only if API request failed
     const stored = localStorage.getItem('vendor_products');
     if (stored) {
@@ -91,6 +98,7 @@ export const VendorProductsView: React.FC<{ setWorkspace?: (ws: any) => void }> 
     } else {
       setProducts([]);
     }
+    setIsLoading(false);
   };
 
   useEffect(() => {
@@ -173,12 +181,8 @@ export const VendorProductsView: React.FC<{ setWorkspace?: (ws: any) => void }> 
   // Delete product
   const handleDeleteProduct = async (id: string) => {
     const p = products.find(prod => prod.id === id);
-    if (confirm(`Are you sure you want to remove "${p?.name}" from your catalog?`)) {
-      try {
-        await deleteProductApi(id);
-      } catch (err) {
-        console.warn('Backend delete error (or already removed):', err);
-      }
+    try {
+      await deleteProductApi(id);
       setProducts(prev => {
         const next = prev.filter(prod => prod.id !== id);
         if (next.length === 0) {
@@ -188,7 +192,10 @@ export const VendorProductsView: React.FC<{ setWorkspace?: (ws: any) => void }> 
         }
         return next;
       });
-      showToast(`Product deleted successfully`);
+      showToast(`Product "${p?.name || id}" deleted successfully`);
+    } catch (err: any) {
+      console.error('Backend delete error:', err);
+      showToast(err?.message || 'Failed to delete product. Please check permissions.');
     }
   };
 
@@ -206,7 +213,7 @@ export const VendorProductsView: React.FC<{ setWorkspace?: (ws: any) => void }> 
 
   const handleSaveProduct = () => {
     if (!editingProduct || !editingProduct.name.trim()) {
-      alert('Please provide a valid product name');
+      showToast('Please provide a valid product name before saving.');
       return;
     }
 
@@ -403,8 +410,16 @@ export const VendorProductsView: React.FC<{ setWorkspace?: (ws: any) => void }> 
         </div>
       </div>
 
+      {loadError && (
+        <div className="mb-4">
+          <ErrorBanner tone="warning" message={loadError} onRetry={loadProducts} />
+        </div>
+      )}
+
       {/* Grid View / Table View or Empty State */}
-      {filteredProducts.length > 0 ? (
+      {isLoading ? (
+        <LoadingSkeleton variant="cards" count={4} label="Loading vendor products" />
+      ) : filteredProducts.length > 0 ? (
         viewMode === 'grid' ? (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
             {filteredProducts.map(product => {
@@ -592,26 +607,17 @@ export const VendorProductsView: React.FC<{ setWorkspace?: (ws: any) => void }> 
           </div>
         )
       ) : (
-        <div className="flex flex-col items-center justify-center py-20 text-center">
-          <div className="w-20 h-20 bg-slate-800 rounded-full flex items-center justify-center mb-6">
-            <Package className="w-10 h-10 text-slate-500" />
-          </div>
-          <h3 className="text-xl font-bold text-white mb-2">No products found</h3>
-          <p className="text-slate-400 mb-6 max-w-md">
-            {products.length === 0 
-              ? "Your catalog is currently empty. Start by adding a new product manually or import from a CSV file."
-              : "No products match your current search and filter criteria."}
-          </p>
-          <div className="flex gap-4">
-            <button
-              onClick={handleOpenCreateModal}
-              className="px-6 py-2.5 bg-blue-600 hover:bg-blue-500 text-white font-semibold rounded-xl flex items-center gap-2"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Add Product</span>
-            </button>
-          </div>
-        </div>
+        <EmptyState
+          icon={Package}
+          title="No products found"
+          description={
+            products.length === 0
+              ? 'Your catalog is currently empty. Add a product manually or import from a CSV file.'
+              : 'No products match your current search and filter criteria.'
+          }
+          actionLabel="Add Product"
+          onAction={handleOpenCreateModal}
+        />
       )}
 
       {/* Product Edit / Creation Multi-Tab Modal */}

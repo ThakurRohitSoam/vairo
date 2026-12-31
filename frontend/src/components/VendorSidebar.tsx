@@ -1,5 +1,14 @@
 import React from 'react';
-import { ClipboardList, Package, Store, Wallet, Settings, LogOut, User as UserIcon } from 'lucide-react';
+import {
+  ClipboardList,
+  Package,
+  Store,
+  Wallet,
+  Settings,
+  LogOut,
+  User as UserIcon,
+  X,
+} from 'lucide-react';
 import { VendorWorkspace, AuthUser } from '../types';
 
 interface VendorSidebarProps {
@@ -26,153 +35,137 @@ export const VendorSidebar: React.FC<VendorSidebarProps> = ({
   const navItems: {
     id: VendorWorkspace;
     label: string;
-    sublabel: string;
     icon: React.ElementType;
-    badge: string;
-    badgeColor: string;
+    count?: number;
   }[] = [
     {
       id: 'vendor-orders',
-      label: 'Order Management',
-      sublabel: 'Production & fulfillment',
+      label: 'Orders',
       icon: ClipboardList,
-      badge: `${activeOrdersCount} JOBS`,
-      badgeColor: 'bg-amber-900/50 text-amber-300 border-amber-700/50',
+      count: activeOrdersCount > 0 ? activeOrdersCount : undefined,
     },
     {
       id: 'vendor-products',
       label: 'Products',
-      sublabel: 'Stock & image specs',
       icon: Package,
-      badge: `${productsCount} Items`,
-      badgeColor: 'bg-slate-700/60 text-slate-300 border-slate-600/50',
+      count: productsCount > 0 ? productsCount : undefined,
     },
-    {
-      id: 'vendor-storefront',
-      label: 'Storefront',
-      sublabel: 'Brand profile & SLA',
-      icon: Store,
-      badge: 'Active',
-      badgeColor: 'bg-blue-900/50 text-blue-300 border-blue-700/50',
-    },
-    {
-      id: 'vendor-financials',
-      label: 'Earnings',
-      sublabel: 'Payouts & platform fee',
-      icon: Wallet,
-      badge: '$1.4k',
-      badgeColor: 'bg-green-900/50 text-green-300 border-green-700/50',
-    },
-    {
-      id: 'profile',
-      label: 'My Profile',
-      sublabel: 'Personal details & address',
-      icon: UserIcon,
-      badge: 'Verified',
-      badgeColor: 'bg-emerald-900/50 text-emerald-300 border-emerald-700/50',
-    },
-    {
-      id: 'vendor-settings',
-      label: 'Settings',
-      sublabel: 'Printer & fleet config',
-      icon: Settings,
-      badge: 'Admin',
-      badgeColor: 'bg-slate-700/60 text-slate-300 border-slate-600/50',
-    },
+    { id: 'vendor-storefront', label: 'Storefront', icon: Store },
+    { id: 'vendor-financials', label: 'Payouts', icon: Wallet },
+    { id: 'profile', label: 'Profile', icon: UserIcon },
+    { id: 'vendor-settings', label: 'Settings', icon: Settings },
   ];
 
-
-  const initials = user.name
+  const initials = (user.name || user.email || 'V')
     .split(' ')
-    .map(w => w[0])
+    .map((w) => w[0])
     .join('')
     .toUpperCase()
     .slice(0, 2);
+
   return (
     <>
       {isMobileOpen && (
-        <div 
-          className="md:hidden fixed inset-0 z-40 bg-slate-900/50 backdrop-blur-sm" 
+        <div
+          className="md:hidden fixed inset-0 z-40 bg-slate-950/50"
           onClick={onCloseMobile}
+          aria-hidden="true"
         />
       )}
-      <aside className={`w-64 shrink-0 bg-slate-900 text-slate-300 border-r border-slate-800 flex-col justify-between p-3 select-none transition-all z-50 fixed md:relative inset-y-0 left-0 transform ${isMobileOpen ? 'translate-x-0 flex' : '-translate-x-full md:translate-x-0 hidden md:flex'}`}>
-      {/* Brand Header */}
-      <div>
-        <div className="flex items-center space-x-3 px-2 py-3 border-b border-slate-800 mb-4">
-          <div className="w-8 h-8 bg-blue-600 rounded flex items-center justify-center text-white font-bold text-base shadow-sm shrink-0">
-            V
+      <aside
+        aria-label="Vendor Navigation"
+        className={`w-64 shrink-0 bg-slate-950 text-slate-300 border-r border-slate-800/80 flex-col justify-between p-4 select-none transition-transform duration-200 z-50 fixed md:relative inset-y-0 left-0 ${
+          isMobileOpen ? 'translate-x-0 flex' : '-translate-x-full md:translate-x-0 hidden md:flex'
+        }`}
+      >
+        <div className="space-y-6">
+          <div className="flex items-center justify-between px-2 pb-4 border-b border-slate-800/80">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-8 h-8 rounded-lg bg-primary flex items-center justify-center text-white font-display font-bold text-sm shrink-0">
+                V
+              </div>
+              <div className="min-w-0">
+                <span className="text-white font-display font-semibold tracking-tight text-sm block whitespace-nowrap">
+                  Vairo
+                </span>
+                <span className="text-[11px] text-slate-400 block whitespace-nowrap">
+                  Vendor Portal
+                </span>
+              </div>
+            </div>
+            {onCloseMobile && (
+              <button
+                type="button"
+                onClick={onCloseMobile}
+                className="md:hidden p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+                aria-label="Close navigation menu"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
           </div>
-          <div className="flex flex-col min-w-0">
-            <span className="text-white font-semibold tracking-tight text-sm">Vairo</span>
-            <span className="text-[10px] text-slate-500 font-mono">VENDOR PORTAL</span>
-          </div>
-        </div>
 
-        {/* Navigation */}
-        <div className="space-y-4">
-          <div className="flex items-center justify-between px-3 text-xs font-semibold text-slate-500 uppercase tracking-wider">
-            <span>Management</span>
-            <span className="flex items-center gap-1 text-green-400 text-[10px] font-mono font-normal">
-              <span className="w-1.5 h-1.5 rounded-full bg-green-400"></span>
-              ONLINE
-            </span>
-          </div>
-
-          <nav className="space-y-1">
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              const isActive = currentWorkspace === item.id;
-              return (
-                <button
-                  key={item.id}
-                  id={`nav-${item.id}`}
-                  onClick={() => setWorkspace(item.id)}
-                  className={`w-full group flex items-center px-3 py-2.5 rounded-md text-sm font-medium transition-colors text-left ${
-                    isActive
-                      ? 'bg-slate-800 text-white border-l-2 border-blue-500'
-                      : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-                  }`}
-                  title={item.label}
-                >
-                  <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-blue-400' : 'text-slate-400 group-hover:text-white'}`} />
-                  <div className="flex items-center justify-between flex-1 min-w-0 ml-3">
-                    <div className="min-w-0">
-                      <span className="text-sm truncate font-medium block">{item.label}</span>
-                      <span className="text-[10px] text-slate-500 truncate block">{item.sublabel}</span>
-                    </div>
-                    <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded border shrink-0 ml-2 ${item.badgeColor}`}>
-                      {item.badge}
+          <div className="space-y-1.5">
+            <p className="px-3 text-[11px] font-medium text-slate-500 uppercase tracking-wider">
+              Operations
+            </p>
+            <nav className="space-y-1">
+              {navItems.map((item) => {
+                const Icon = item.icon;
+                const isActive = currentWorkspace === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    id={`nav-${item.id}`}
+                    type="button"
+                    onClick={() => setWorkspace(item.id)}
+                    aria-current={isActive ? 'page' : undefined}
+                    className={`w-full min-h-[44px] md:min-h-[40px] flex items-center justify-between gap-2 px-3 rounded-lg text-sm font-medium whitespace-nowrap transition-colors text-left ${
+                      isActive
+                        ? 'bg-slate-800/90 text-white'
+                        : 'text-slate-300 hover:bg-slate-900 hover:text-white'
+                    }`}
+                  >
+                    <span className="flex items-center gap-3 min-w-0">
+                      <Icon
+                        className={`w-4 h-4 shrink-0 ${
+                          isActive ? 'text-blue-400' : 'text-slate-400'
+                        }`}
+                      />
+                      <span className="truncate">{item.label}</span>
                     </span>
-                  </div>
-                </button>
-              );
-            })}
-          </nav>
+                    {item.count !== undefined && (
+                      <span className="text-xs font-mono tabular-nums text-slate-400">
+                        {item.count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+          </div>
         </div>
-      </div>
 
-      {/* User Footer with Sign Out */}
-      <div className="space-y-2 border-t border-slate-800 pt-3">
-        <div className="flex items-center p-2 rounded-lg bg-slate-800/50 border border-slate-800/80">
-          <div className="w-8 h-8 rounded-full bg-blue-700 flex items-center justify-center text-xs font-semibold text-white shrink-0">
-            {initials}
+        <div className="space-y-2 border-t border-slate-800/80 pt-4">
+          <div className="flex items-center gap-3 px-2 py-2">
+            <div className="w-8 h-8 rounded-full bg-slate-800 flex items-center justify-center text-xs font-semibold text-white shrink-0">
+              {initials}
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-medium text-white truncate">{user.name}</div>
+              <div className="text-[11px] text-slate-400 truncate">{user.email}</div>
+            </div>
           </div>
-          <div className="block ml-3 min-w-0 flex-1">
-            <div className="text-xs font-medium text-white truncate">{user.name}</div>
-            <div className="text-[10px] text-slate-400 truncate">{user.email}</div>
-          </div>
+          <button
+            type="button"
+            onClick={onLogout}
+            className="w-full min-h-[40px] flex items-center gap-2.5 px-3 rounded-lg text-slate-400 hover:text-red-400 hover:bg-slate-900 transition-colors text-xs font-medium whitespace-nowrap"
+          >
+            <LogOut className="w-4 h-4 shrink-0" />
+            <span>Sign out</span>
+          </button>
         </div>
-        <button
-          onClick={onLogout}
-          className="w-full flex items-center gap-2 px-3 py-2 rounded-md text-slate-400 hover:text-red-400 hover:bg-slate-800 transition-colors text-sm"
-          title="Sign Out"
-        >
-          <LogOut className="w-4 h-4 shrink-0" />
-          <span className="inline text-xs">Sign Out</span>
-        </button>
-      </div>
-    </aside>
+      </aside>
     </>
   );
 };

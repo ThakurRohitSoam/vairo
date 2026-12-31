@@ -41,7 +41,8 @@ class OrderService:
             billing_address=billing_address or shipping_address or {}
         )
 
-        for item in cart.items.all():
+        vendor_totals = {}
+        for item in cart.items.select_related('product__vendor__user').all():
             total_item_price = Decimal(str(item.subtotal))
             meta = item.metadata or {}
             OrderItem.objects.create(
@@ -59,7 +60,29 @@ class OrderService:
                 total_price=total_item_price,
                 design_snapshot=meta
             )
+            vendor_user = item.product.vendor.user if item.product and item.product.vendor and item.product.vendor.user_id else None
+            if vendor_user:
+                vendor_totals[vendor_user] = vendor_totals.get(vendor_user, Decimal('0.00')) + total_item_price
+
+        if vendor_totals:
+            from apps.catalog.models import VendorPayout, VendorPayoutStatus
+            for vendor_user, gross in vendor_totals.items():
+                gross = gross.quantize(Decimal('0.01'))
+                fee = (gross * Decimal('0.15')).quantize(Decimal('0.01'))
+                net = (gross - fee).quantize(Decimal('0.01'))
+                VendorPayout.objects.get_or_create(
+                    vendor_user=vendor_user,
+                    order=order,
+                    defaults={
+                        'order_number': order.order_number,
+                        'gross_amount': gross,
+                        'platform_fee': fee,
+                        'net_payout': net,
+                        'status': VendorPayoutStatus.PENDING_DELIVERY,
+                    },
+                )
 
         # Clear cart after creating order
         CartService.clear_cart(cart)
         return order
+

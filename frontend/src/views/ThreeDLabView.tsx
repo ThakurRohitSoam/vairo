@@ -1,36 +1,58 @@
-import React, { useState, useEffect } from 'react';
-import { 
-  Box, 
-  RotateCw, 
-  Sun, 
-  Camera, 
-  Share2, 
-  ShieldCheck, 
-  ShoppingBag, 
-  Sparkles, 
-  QrCode, 
-  Check, 
-  Compass,
-  Zap,
-  Sliders,
-  Globe,
+import React, { useRef, useState } from 'react';
+import {
+  Camera,
+  ChevronDown,
+  ChevronUp,
+  Info,
+  Layers,
+  RotateCcw,
+  RotateCw,
+  Share2,
+  ShoppingBag,
   Users,
-  AlertTriangle,
-  FileCheck,
   X,
-  Plus
+  Upload,
 } from 'lucide-react';
-import { ProductItem, WorkspaceType, PreflightCheckResult, TeamRosterItem } from '../types';
-import { BRAND_ASSETS, COLORWAYS, PRODUCTS_CATALOG, DEFAULT_BLANK_PRODUCT } from '../data/mockData';
-import { validateArtwork } from '../services/preflightService';
+import { ProductItem, WorkspaceType, TeamRosterItem } from '../types';
+import { BRAND_ASSETS, COLORWAYS, DEFAULT_BLANK_PRODUCT } from '../data/mockData';
+import {
+  ProductScene3D,
+  ProductScene3DHandle,
+  LightingPreset,
+  CameraPreset,
+} from '../components/three/ProductScene3D';
+import {
+  GarmentMaterialType,
+  PrintTechniqueType,
+  PRODUCT_MODEL_MANIFEST,
+  resolveModelManifest,
+} from '../components/three/productModels';
+import { downloadDataUrl } from '../components/three/designComposer';
 
 interface ThreeDLabViewProps {
   product: ProductItem;
   setWorkspace: (ws: WorkspaceType) => void;
-  onAddToCart: (product: ProductItem, colorName: string, colorHex: string, size: string, title: string, thumb: string) => void;
+  onAddToCart: (
+    product: ProductItem,
+    colorName: string,
+    colorHex: string,
+    size: string,
+    title: string,
+    thumb: string
+  ) => void;
   onOpenShareModal: () => void;
   activeDesignTitle?: string;
   activeArtworkUrl?: string;
+  /** Optional live canvases lifted from Design Studio */
+  frontCanvas?: HTMLCanvasElement | null;
+  backCanvas?: HTMLCanvasElement | null;
+  textureRevision?: number;
+  selectedColorHex?: string;
+  onChangeColorHex?: (hex: string) => void;
+  selectedMaterial?: GarmentMaterialType;
+  onChangeMaterial?: (mat: GarmentMaterialType) => void;
+  selectedPrintTechnique?: PrintTechniqueType;
+  onChangePrintTechnique?: (tech: PrintTechniqueType) => void;
 }
 
 export const ThreeDLabView: React.FC<ThreeDLabViewProps> = ({
@@ -38,506 +60,518 @@ export const ThreeDLabView: React.FC<ThreeDLabViewProps> = ({
   setWorkspace,
   onAddToCart,
   onOpenShareModal,
-  activeDesignTitle = 'Cyber Prismatic Tiger',
+  activeDesignTitle = 'Custom Artwork',
   activeArtworkUrl = BRAND_ASSETS.activeArtwork,
+  frontCanvas = null,
+  backCanvas = null,
+  textureRevision = 0,
+  selectedColorHex,
+  onChangeColorHex,
+  selectedMaterial,
+  onChangeMaterial,
+  selectedPrintTechnique,
+  onChangePrintTechnique,
 }) => {
   const activeProduct = product || DEFAULT_BLANK_PRODUCT;
-  const safeColors = activeProduct.colors && activeProduct.colors.length > 0 ? activeProduct.colors : COLORWAYS;
-  const safeSizes = activeProduct.sizes && activeProduct.sizes.length > 0 ? activeProduct.sizes : ['S', 'M', 'L', 'XL'];
+  const manifest = resolveModelManifest(activeProduct);
+  const safeColors =
+    activeProduct.colors && activeProduct.colors.length > 0 ? activeProduct.colors : COLORWAYS;
+  const safeSizes =
+    activeProduct.sizes && activeProduct.sizes.length > 0 ? activeProduct.sizes : ['S', 'M', 'L', 'XL'];
 
-  // 3D Orbit Angles
-  const [yaw, setYaw] = useState<number>(18);
-  const [pitch, setPitch] = useState<number>(4);
-  const [zoom, setZoom] = useState<number>(100);
-  const [isAutoSpin, setIsAutoSpin] = useState<boolean>(true);
-  const [isDragging, setIsDragging] = useState<boolean>(false);
-  const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
+  const sceneRef = useRef<ProductScene3DHandle | null>(null);
 
-  // Lighting Environments
-  const [lightingPreset, setLightingPreset] = useState<'softbox' | 'sunset' | 'cyber'>('softbox');
-
-  // Print Technique PBR Shader Visualizers
-  const [printTechnique, setPrintTechnique] = useState<'dtg' | 'puff' | 'embroidery' | 'foil'>('dtg');
-
-  // Fabric Ripple Physics simulation
-  const [isSimulatingPhysics, setIsSimulatingPhysics] = useState<boolean>(false);
-
-  // Selected Colorway & Size
-  const [selectedColor, setSelectedColor] = useState(safeColors[0] || COLORWAYS[0]);
+  const [localColorHex, setLocalColorHex] = useState(safeColors[0]?.hex || '#111827');
+  const [localMaterial, setLocalMaterial] = useState<GarmentMaterialType>(manifest.defaultMaterial);
+  const [localTechnique, setLocalTechnique] = useState<PrintTechniqueType>('dtg');
   const [selectedSize, setSelectedSize] = useState(safeSizes[2] || safeSizes[0] || 'L');
 
+  const colorHex = selectedColorHex ?? localColorHex;
+  const materialType = selectedMaterial ?? localMaterial;
+  const printTechnique = selectedPrintTechnique ?? localTechnique;
 
-  // Surface Focus Points
-  const [activeFocusPoint, setActiveFocusPoint] = useState<'chest' | 'neck' | 'hem' | 'back'>('chest');
+  const setColorHex = (hex: string) => {
+    setLocalColorHex(hex);
+    onChangeColorHex?.(hex);
+  };
+  const setMaterialType = (m: GarmentMaterialType) => {
+    setLocalMaterial(m);
+    onChangeMaterial?.(m);
+  };
+  const setPrintTechnique = (t: PrintTechniqueType) => {
+    setLocalTechnique(t);
+    onChangePrintTechnique?.(t);
+  };
 
-  // AR & WebXR Simulation
-  const [showQrModal, setShowQrModal] = useState(false);
+  const selectedColorObj =
+    safeColors.find((c) => c.hex.toLowerCase() === colorHex.toLowerCase()) || safeColors[0];
 
-  // Modernization Modals: Creator Marketplace & Team Roster
-  const [isCreatorPublishOpen, setIsCreatorPublishOpen] = useState(false);
-  const [creatorPublishedSuccess, setCreatorPublishedSuccess] = useState(false);
-
-  const [isTeamRosterOpen, setIsTeamRosterOpen] = useState(false);
-  const [rosterRawText, setRosterRawText] = useState('MARCUS, 10, L\nELENA, 07, M\nALEX, 23, XL');
+  const [lightingPreset, setLightingPreset] = useState<LightingPreset>('studio');
+  const [autoRotate, setAutoRotate] = useState<boolean>(false);
+  const [dockOpen, setDockOpen] = useState<boolean>(true);
+  const [dockTab, setDockTab] = useState<'style' | 'camera' | 'lighting'>('style');
+  const [modelInfo, setModelInfo] = useState<{
+    source: 'glb' | 'procedural';
+    modelPath: string;
+    label: string;
+  }>({ source: 'procedural', modelPath: manifest.glbPath, label: manifest.label });
+  const [showModelsDrawer, setShowModelsDrawer] = useState<boolean>(false);
+  const [showRosterModal, setShowRosterModal] = useState<boolean>(false);
   const [rosterItems, setRosterItems] = useState<TeamRosterItem[]>([
-    { id: '1', name: 'MARCUS', number: '10', size: 'L' },
-    { id: '2', name: 'ELENA', number: '07', size: 'M' },
-    { id: '3', name: 'ALEX', number: '23', size: 'XL' },
+    { id: 'r1', name: 'PLAYER ONE', number: '10', size: 'L' },
+    { id: 'r2', name: 'CAPTAIN', number: '07', size: 'M' },
   ]);
+  const [notice, setNotice] = useState<string | null>(null);
 
-  // Preflight verification
-  const preflight: PreflightCheckResult = validateArtwork(3600, 4800, 12.0, 16.0, false, false);
-
-  // Auto-spin animation loop
-  useEffect(() => {
-    let interval: NodeJS.Timeout;
-    if (isAutoSpin && !isDragging) {
-      interval = setInterval(() => {
-        setYaw(prev => (prev + 0.5) % 360);
-      }, 30);
+  const handleSnapshot = () => {
+    const dataUrl = sceneRef.current?.captureSnapshot();
+    if (!dataUrl) {
+      setNotice('Could not capture snapshot on this device.');
+      return;
     }
-    return () => clearInterval(interval);
-  }, [isAutoSpin, isDragging]);
-
-  const handleMouseDown = (e: React.MouseEvent) => {
-    setIsDragging(true);
-    setDragStart({ x: e.clientX, y: e.clientY });
+    const slug = activeProduct.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    downloadDataUrl(dataUrl, `${slug}-3d-preview.png`);
+    setNotice('3D snapshot downloaded as PNG.');
+    setTimeout(() => setNotice(null), 2600);
   };
 
-  const handleMouseMove = (e: React.MouseEvent) => {
-    if (!isDragging) return;
-    const deltaX = e.clientX - dragStart.x;
-    const deltaY = e.clientY - dragStart.y;
-
-    setYaw(prev => (prev + deltaX * 0.5) % 360);
-    setPitch(prev => Math.max(-30, Math.min(45, prev - deltaY * 0.3)));
-    setDragStart({ x: e.clientX, y: e.clientY });
+  const handleAddToCart = () => {
+    const snap = sceneRef.current?.captureSnapshot();
+    onAddToCart(
+      activeProduct,
+      selectedColorObj?.name || 'Custom',
+      colorHex,
+      selectedSize,
+      activeDesignTitle,
+      snap || activeArtworkUrl || activeProduct.image
+    );
   };
 
-  const handleMouseUp = () => {
-    setIsDragging(false);
+  const handleRosterCsv = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const lines = String(reader.result || '')
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      const parsed: TeamRosterItem[] = lines.slice(1).map((line, i) => {
+        const [name = 'PLAYER', number = String(i + 1), size = 'L'] = line.split(',').map((s) => s.trim());
+        return { id: `csv-${i}-${Date.now()}`, name, number, size };
+      });
+      if (parsed.length > 0) setRosterItems(parsed);
+    };
+    reader.readAsText(file);
   };
 
-  const handleParseRoster = () => {
-    const lines = rosterRawText.split('\n');
-    const parsed: TeamRosterItem[] = lines
-      .map((l, idx) => {
-        const parts = l.split(',').map(p => p.trim());
-        return {
-          id: String(idx + 1),
-          name: parts[0] || `PLAYER ${idx + 1}`,
-          number: parts[1] || `${idx + 1}`,
-          size: parts[2] || 'L',
-        };
-      })
-      .filter(i => i.name.length > 0);
-    setRosterItems(parsed);
-  };
+  const cameraButtons: { id: CameraPreset; label: string }[] = [
+    { id: 'front', label: 'Front' },
+    { id: 'back', label: 'Back' },
+    { id: 'side', label: 'Side' },
+    { id: 'three-quarter', label: '3/4' },
+    { id: 'reset', label: 'Reset' },
+  ];
+
+  const isDarkStage = lightingPreset === 'darkroom';
 
   return (
-    <div className="flex flex-col lg:flex-row h-full w-full overflow-y-auto lg:overflow-hidden bg-slate-100 select-none">
-      {/* 3D Viewport Area */}
-      <div
-        className="flex-1 min-h-[60vh] lg:min-h-0 relative flex items-center justify-center bg-slate-900 overflow-hidden cursor-grab active:cursor-grabbing"
-        onMouseDown={handleMouseDown}
-        onMouseMove={handleMouseMove}
-        onMouseUp={handleMouseUp}
-      >
-        {/* Dynamic Canvas / GLB Mesh Render Mockup */}
-        <div
-          className="relative transition-transform duration-75 ease-out flex items-center justify-center"
-          style={{
-            transform: `perspective(1000px) rotateY(${yaw}deg) rotateX(${pitch}deg) scale(${zoom / 100})`,
-          }}
-        >
-          {/* Garment Base Mesh Visualizer */}
-          <div className="relative w-80 sm:w-96 h-[480px] rounded-2xl flex items-center justify-center overflow-hidden shadow-2xl transition-all duration-300">
-            <img
-              src={activeProduct.mockup3D || activeProduct.image}
-              alt={activeProduct.name}
-              className="w-full h-full object-contain filter drop-shadow-2xl"
-            />
+    <div
+      className={`relative flex-1 flex flex-col w-full h-full overflow-hidden ${
+        isDarkStage ? 'bg-slate-900 text-white' : 'bg-[#eef2f6] text-slate-900'
+      }`}
+    >
+      {/* Full-viewport 3D WebGL stage */}
+      <div className="flex-1 relative min-h-0">
+        <ProductScene3D
+          ref={sceneRef}
+          product={activeProduct}
+          colorHex={colorHex}
+          materialType={materialType}
+          printTechnique={printTechnique}
+          lightingPreset={lightingPreset}
+          autoRotate={autoRotate}
+          frontCanvas={frontCanvas}
+          backCanvas={backCanvas}
+          textureRevision={textureRevision}
+          fallbackArtworkUrl={activeArtworkUrl}
+          onModelLoaded={setModelInfo}
+        />
 
-            {/* Print Technique Shader Overlay */}
-            <div className="absolute inset-0 flex items-center justify-center p-12 pointer-events-none">
-              <div className="relative w-44 h-44 rounded-lg flex items-center justify-center overflow-hidden">
-                <img
-                  src={activeArtworkUrl}
-                  alt="Custom Artwork"
-                  className={`w-full h-full object-contain transition-all duration-300 ${
-                    printTechnique === 'dtg'
-                      ? 'mix-blend-multiply opacity-90'
-                      : printTechnique === 'puff'
-                      ? 'filter drop-shadow-[0_4px_6px_rgba(0,0,0,0.6)] scale-105'
-                      : printTechnique === 'embroidery'
-                      ? 'contrast-125 saturate-150 filter drop-shadow-[0_1px_2px_rgba(0,0,0,0.5)]'
-                      : 'brightness-125 contrast-150 sepia-50'
-                  }`}
-                />
-                {printTechnique === 'embroidery' && (
-                  <div className="absolute inset-0 bg-[radial-gradient(#fff_1px,transparent_1px)] [background-size:4px_4px] opacity-20 pointer-events-none" />
-                )}
-                {printTechnique === 'puff' && (
-                  <div className="absolute inset-0 border-2 border-white/40 rounded-lg pointer-events-none" />
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Viewport Control Badges & Preflight Banner */}
-        <div className="absolute top-4 left-4 right-4 flex items-center justify-between pointer-events-none">
-          <div className="flex items-center gap-2 pointer-events-auto">
-            <div className="px-3 py-1.5 rounded-lg bg-slate-800/80 backdrop-blur-xs border border-slate-700 text-xs font-semibold text-white flex items-center gap-1.5">
-              <Box className="w-3.5 h-3.5 text-blue-400" />
-              <span>Three.js PBR Shader Viewport</span>
-            </div>
-
-            <div className="px-2.5 py-1.5 rounded-lg bg-slate-800/80 backdrop-blur-xs border border-slate-700 text-xs font-mono text-emerald-400 flex items-center gap-1">
-              <ShieldCheck className="w-3.5 h-3.5" />
-              <span>300 DPI Preflight Passed</span>
-            </div>
-          </div>
-
-          {/* Orbit Controls */}
-          <div className="flex items-center gap-2 pointer-events-auto">
-            <button
-              onClick={() => setIsAutoSpin(!isAutoSpin)}
-              className={`p-2 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors ${
-                isAutoSpin ? 'bg-blue-600 border-blue-500 text-white' : 'bg-slate-800/80 border-slate-700 text-slate-300'
+        {/* Minimal corner product readout (unboxed typography, zero backdrop-filter) */}
+        <div className="pointer-events-none absolute top-4 left-4 right-4 flex items-start justify-between gap-4">
+          <div className="pointer-events-auto max-w-xs">
+            <h1
+              className={`text-sm sm:text-base font-display font-semibold tracking-tight ${
+                isDarkStage ? 'text-white' : 'text-slate-900'
               }`}
             >
-              <RotateCw className="w-3.5 h-3.5" />
-              <span>{isAutoSpin ? 'Auto-Spin ON' : 'Spin OFF'}</span>
+              {activeProduct.name}
+            </h1>
+            <p
+              className={`text-[11px] font-mono ${
+                isDarkStage ? 'text-slate-400' : 'text-slate-600'
+              }`}
+            >
+              {modelInfo.source === 'glb' ? 'Loaded GLB model' : 'Built-in 3D model'} · Drag to orbit
+            </p>
+          </div>
+
+          <div className="pointer-events-auto flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setShowModelsDrawer(true)}
+              className={`min-h-[38px] px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
+                isDarkStage
+                  ? 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
+                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+              }`}
+              title="3D GLB model status"
+            >
+              <Info className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Models</span>
             </button>
             <button
-              onClick={() => setShowQrModal(true)}
-              className="p-2 rounded-lg bg-slate-800/80 border border-slate-700 text-white hover:bg-slate-700 text-xs font-semibold flex items-center gap-1.5"
+              type="button"
+              onClick={handleSnapshot}
+              className={`min-h-[38px] px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
+                isDarkStage
+                  ? 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
+                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+              }`}
+              aria-label="Export 3D snapshot PNG"
             >
-              <QrCode className="w-3.5 h-3.5 text-indigo-400" />
-              <span>AR View</span>
+              <Camera className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Snapshot</span>
+            </button>
+            <button
+              type="button"
+              onClick={onOpenShareModal}
+              className={`min-h-[38px] px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
+                isDarkStage
+                  ? 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
+                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+              }`}
+              aria-label="Share 3D preview"
+            >
+              <Share2 className="w-3.5 h-3.5" />
             </button>
           </div>
         </div>
 
-        {/* Preflight Guard Banner */}
-        <div className="absolute bottom-4 left-4 right-4 bg-slate-800/90 backdrop-blur-md border border-slate-700 rounded-xl p-3 text-white flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
-          <div className="flex items-center gap-3">
-            <FileCheck className="w-5 h-5 text-emerald-400 shrink-0" />
-            <div>
-              <span className="font-bold block">Industrial Print Preflight Status: PASSED</span>
-              <span className="text-slate-400 text-[11px]">300 DPI Resolution • sRGB to CMYK Gamut Validated • Seam Safe Zones Checked</span>
-            </div>
+        {notice && (
+          <div className="absolute top-16 right-4 bg-slate-900 text-white text-xs px-3 py-2 rounded-lg shadow-lg">
+            {notice}
           </div>
-          <div className="flex items-center gap-2">
+        )}
+      </div>
+
+      {/* Collapsible Bottom Control Dock — solid surface, zero mid-screen occlusion */}
+      <div
+        className={`shrink-0 border-t ${
+          isDarkStage
+            ? 'bg-slate-950 border-slate-800 text-slate-200'
+            : 'bg-white border-slate-200 text-slate-900'
+        }`}
+      >
+        <div className="px-4 py-2.5 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-1 overflow-x-auto">
+            {(['style', 'camera', 'lighting'] as const).map((tab) => (
+              <button
+                key={tab}
+                type="button"
+                onClick={() => {
+                  setDockTab(tab);
+                  setDockOpen(true);
+                }}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium capitalize whitespace-nowrap transition-colors ${
+                  dockOpen && dockTab === tab
+                    ? 'bg-primary text-white'
+                    : isDarkStage
+                      ? 'text-slate-400 hover:text-white hover:bg-slate-900'
+                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                }`}
+              >
+                {tab}
+              </button>
+            ))}
             <button
-              onClick={() => setIsCreatorPublishOpen(true)}
-              className="px-3 py-1.5 rounded bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs transition-colors flex items-center gap-1"
-            >
-              <Globe className="w-3.5 h-3.5" />
-              <span>Publish to Creator Hub</span>
-            </button>
-            <button
-              onClick={() => setIsTeamRosterOpen(true)}
-              className="px-3 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs transition-colors flex items-center gap-1"
+              type="button"
+              onClick={() => setShowRosterModal(true)}
+              className={`hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
+                isDarkStage
+                  ? 'text-slate-400 hover:text-white hover:bg-slate-900'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+              }`}
             >
               <Users className="w-3.5 h-3.5" />
-              <span>Team Roster ({rosterItems.length})</span>
+              <span>Team CSV</span>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setWorkspace('customization-studio')}
+              className={`hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${
+                isDarkStage
+                  ? 'border-slate-700 text-slate-200 hover:bg-slate-900'
+                  : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span>Edit artwork</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleAddToCart}
+              className="min-h-[38px] px-3.5 py-2 rounded-lg bg-primary hover:bg-primary-container text-white text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+            >
+              <ShoppingBag className="w-3.5 h-3.5" />
+              <span className="tabular-nums">
+                Add · ${(activeProduct.basePrice + activeProduct.printPrice).toFixed(2)}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setDockOpen((prev) => !prev)}
+              className={`p-2 rounded-lg border transition-colors ${
+                isDarkStage
+                  ? 'border-slate-800 text-slate-400 hover:text-white'
+                  : 'border-slate-200 text-slate-600 hover:text-slate-900'
+              }`}
+              aria-label={dockOpen ? 'Collapse 3D controls' : 'Expand 3D controls'}
+            >
+              {dockOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
             </button>
           </div>
         </div>
-      </div>
 
-      {/* Right Sidebar Inspector & Controls */}
-      <div className="w-full lg:w-96 shrink-0 bg-white border-t lg:border-t-0 lg:border-l border-slate-200 flex flex-col justify-between overflow-visible lg:overflow-y-auto p-5 space-y-6">
-        <div className="space-y-5">
-          {/* Header Title */}
-          <div>
-            <span className="text-xs font-mono font-semibold uppercase text-blue-600 tracking-wider">3D PBR Studio</span>
-            <h2 className="text-lg font-bold text-slate-900">{activeProduct.name}</h2>
-            <p className="text-xs text-slate-500 mt-0.5">{activeProduct.fabricType || '100% Combed Cotton'} • {activeProduct.gsm || 280} GSM</p>
-          </div>
+        {dockOpen && (
+          <div
+            className={`px-4 pb-4 pt-2 border-t flex flex-wrap items-center gap-x-6 gap-y-3 text-xs ${
+              isDarkStage ? 'border-slate-800/80' : 'border-slate-100'
+            }`}
+          >
+            {dockTab === 'style' && (
+              <>
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] uppercase tracking-wider text-slate-500">Color</span>
+                  <div className="flex items-center gap-1.5">
+                    {safeColors.slice(0, 7).map((c) => {
+                      const active = c.hex.toLowerCase() === colorHex.toLowerCase();
+                      return (
+                        <button
+                          key={c.name}
+                          type="button"
+                          onClick={() => setColorHex(c.hex)}
+                          title={c.name}
+                          aria-label={`Color ${c.name}`}
+                          className={`w-6 h-6 rounded-full border transition-transform ${
+                            active
+                              ? 'border-primary ring-2 ring-primary/40 scale-110'
+                              : 'border-slate-300'
+                          }`}
+                          style={{ backgroundColor: c.hex }}
+                        />
+                      );
+                    })}
+                  </div>
+                </div>
 
-          {/* PBR Print Technique Selector */}
-          <div className="space-y-2">
-            <label className="text-xs font-bold text-slate-800 uppercase block">Print Shader Technique:</label>
-            <div className="grid grid-cols-2 gap-2 text-xs">
-              <button
-                onClick={() => setPrintTechnique('dtg')}
-                className={`p-2.5 rounded-lg border text-left flex flex-col gap-0.5 transition-all ${
-                  printTechnique === 'dtg' ? 'bg-blue-50 border-blue-600 text-blue-900 font-bold' : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
-                }`}
-              >
-                <span>DTG Flat Print</span>
-                <span className="text-[10px] text-slate-500 font-normal">Standard diffuse blend</span>
-              </button>
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] uppercase tracking-wider text-slate-500">Material</span>
+                  <select
+                    aria-label="Garment material"
+                    value={materialType}
+                    onChange={(e) => setMaterialType(e.target.value as GarmentMaterialType)}
+                    className={`h-8 rounded-md border px-2 text-xs font-medium ${
+                      isDarkStage
+                        ? 'bg-slate-900 border-slate-700 text-white'
+                        : 'bg-slate-50 border-slate-200 text-slate-900'
+                    }`}
+                  >
+                    <option value="cotton">Cotton</option>
+                    <option value="fleece">Fleece</option>
+                    <option value="canvas">Canvas</option>
+                    <option value="polyester">Polyester</option>
+                    <option value="ceramic">Ceramic</option>
+                  </select>
+                </div>
 
-              <button
-                onClick={() => setPrintTechnique('puff')}
-                className={`p-2.5 rounded-lg border text-left flex flex-col gap-0.5 transition-all ${
-                  printTechnique === 'puff' ? 'bg-blue-50 border-blue-600 text-blue-900 font-bold' : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
-                }`}
-              >
-                <span>Puff Print (3D Screen)</span>
-                <span className="text-[10px] text-slate-500 font-normal">2.0mm rubberized extrusion</span>
-              </button>
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] uppercase tracking-wider text-slate-500">Finish</span>
+                  <div className="flex items-center gap-1">
+                    {(['dtg', 'puff', 'embroidery', 'foil'] as PrintTechniqueType[]).map((tech) => (
+                      <button
+                        key={tech}
+                        type="button"
+                        onClick={() => setPrintTechnique(tech)}
+                        className={`px-2.5 py-1 rounded-md border text-xs font-medium uppercase transition-colors ${
+                          printTechnique === tech
+                            ? 'bg-primary text-white border-primary'
+                            : isDarkStage
+                              ? 'border-slate-700 text-slate-300 hover:bg-slate-900'
+                              : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                        }`}
+                      >
+                        {tech}
+                      </button>
+                    ))}
+                  </div>
+                </div>
 
-              <button
-                onClick={() => setPrintTechnique('embroidery')}
-                className={`p-2.5 rounded-lg border text-left flex flex-col gap-0.5 transition-all ${
-                  printTechnique === 'embroidery' ? 'bg-blue-50 border-blue-600 text-blue-900 font-bold' : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
-                }`}
-              >
-                <span>Satin Embroidery</span>
-                <span className="text-[10px] text-slate-500 font-normal">High-relief thread normals</span>
-              </button>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[11px] uppercase tracking-wider text-slate-500">Size</span>
+                  {safeSizes.map((s) => (
+                    <button
+                      key={s}
+                      type="button"
+                      onClick={() => setSelectedSize(s)}
+                      className={`px-2 py-1 rounded-md border font-mono text-xs transition-colors ${
+                        selectedSize === s
+                          ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900'
+                          : isDarkStage
+                            ? 'border-slate-700 text-slate-300 hover:bg-slate-900'
+                            : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      {s}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
 
-              <button
-                onClick={() => setPrintTechnique('foil')}
-                className={`p-2.5 rounded-lg border text-left flex flex-col gap-0.5 transition-all ${
-                  printTechnique === 'foil' ? 'bg-blue-50 border-blue-600 text-blue-900 font-bold' : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
-                }`}
-              >
-                <span>Metallic Foil</span>
-                <span className="text-[10px] text-slate-500 font-normal">Reflective specular sheen</span>
-              </button>
-            </div>
-          </div>
+            {dockTab === 'camera' && (
+              <>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {cameraButtons.map((btn) => (
+                    <button
+                      key={btn.id}
+                      type="button"
+                      onClick={() => sceneRef.current?.setCameraPreset(btn.id)}
+                      className={`px-3 py-1.5 rounded-md border text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
+                        isDarkStage
+                          ? 'border-slate-700 text-slate-200 hover:bg-slate-900'
+                          : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {btn.id === 'reset' && <RotateCcw className="w-3.5 h-3.5" />}
+                      <span>{btn.label}</span>
+                    </button>
+                  ))}
+                </div>
 
-          {/* Colorway Selection */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-bold text-slate-800 uppercase">Garment Color</span>
-              <span className="text-slate-900 font-semibold">{selectedColor.name}</span>
-            </div>
-            <div className="flex items-center gap-2">
-              {safeColors.slice(0, 6).map((c) => (
                 <button
-                  key={c.name}
-                  onClick={() => setSelectedColor(c)}
-                  className={`w-7 h-7 rounded-full border-2 transition-all ${
-                    selectedColor.name === c.name ? 'border-blue-600 ring-2 ring-blue-100 scale-105' : 'border-slate-300 hover:scale-105'
-                  } ${c.bgClass}`}
-                  title={c.name}
-                />
-              ))}
-            </div>
-          </div>
-
-          {/* Size Selection */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-bold text-slate-800 uppercase">Size</span>
-              <span className="text-slate-900 font-semibold">Relaxed Fit</span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              {safeSizes.map((s) => (
-                <button
-                  key={s}
-                  onClick={() => setSelectedSize(s)}
-                  className={`flex-1 py-1.5 rounded-md text-xs font-semibold font-mono transition-colors ${
-                    selectedSize === s
-                      ? 'bg-blue-600 text-white shadow-xs'
-                      : 'bg-slate-50 text-slate-700 hover:bg-slate-100 border border-slate-200'
+                  type="button"
+                  onClick={() => setAutoRotate((prev) => !prev)}
+                  className={`px-3 py-1.5 rounded-md border text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
+                    autoRotate
+                      ? 'bg-primary text-white border-primary'
+                      : isDarkStage
+                        ? 'border-slate-700 text-slate-200 hover:bg-slate-900'
+                        : 'border-slate-200 text-slate-700 hover:bg-slate-50'
                   }`}
                 >
-                  {s}
+                  <RotateCw className="w-3.5 h-3.5" />
+                  <span>{autoRotate ? 'Spinning' : 'Auto-rotate'}</span>
                 </button>
+              </>
+            )}
+
+            {dockTab === 'lighting' && (
+              <div className="flex items-center gap-2 flex-wrap">
+                {(
+                  [
+                    { id: 'studio', label: 'Soft Studio' },
+                    { id: 'warm', label: 'Warm Daylight' },
+                    { id: 'darkroom', label: 'Darkroom Rim' },
+                  ] as const
+                ).map((env) => (
+                  <button
+                    key={env.id}
+                    type="button"
+                    onClick={() => setLightingPreset(env.id)}
+                    className={`px-3 py-1.5 rounded-md border text-xs font-medium transition-colors ${
+                      lightingPreset === env.id
+                        ? 'bg-primary text-white border-primary'
+                        : isDarkStage
+                          ? 'border-slate-700 text-slate-200 hover:bg-slate-900'
+                          : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    {env.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* GLB Models Info Modal */}
+      {showModelsDrawer && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+          <div className="bg-white text-slate-900 rounded-2xl max-w-lg w-full p-6 space-y-4 shadow-2xl border border-slate-200">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h2 className="text-base font-display font-semibold">3D Model Files (GLB)</h2>
+              <button
+                type="button"
+                onClick={() => setShowModelsDrawer(false)}
+                className="p-1 text-slate-400 hover:text-slate-900"
+                aria-label="Close model info"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              The viewer automatically checks for real <code className="font-mono">.glb</code> assets under{' '}
+              <code className="font-mono">frontend/public/models/</code> and falls back to built-in multi-part 3D studio models when missing.
+            </p>
+            <div className="divide-y divide-slate-100 text-xs">
+              {PRODUCT_MODEL_MANIFEST.map((m) => (
+                <div key={m.productId} className="py-2.5 space-y-0.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-900">{m.label}</span>
+                    <code className="font-mono text-[11px] text-primary">{m.glbPath}</code>
+                  </div>
+                  <p className="text-slate-500">{m.notes}</p>
+                </div>
               ))}
             </div>
           </div>
         </div>
+      )}
 
-        {/* Pricing & Add to Cart */}
-        <div className="space-y-3 pt-4 border-t border-slate-200">
-          <div className="space-y-1 text-xs">
-            <div className="flex justify-between text-slate-600">
-              <span>Blank Garment ({selectedSize})</span>
-              <span className="font-mono text-slate-900">${activeProduct.basePrice.toFixed(2)}</span>
-            </div>
-            <div className="flex justify-between text-slate-600">
-              <span>Custom Print ({printTechnique.toUpperCase()})</span>
-              <span className="font-mono text-slate-900">${activeProduct.printPrice.toFixed(2)}</span>
-            </div>
-            <div className="flex justify-between pt-1 border-t border-slate-100 text-sm font-bold text-slate-900">
-              <span>Total</span>
-              <span className="text-blue-600 font-mono">${(activeProduct.basePrice + activeProduct.printPrice).toFixed(2)}</span>
-            </div>
-          </div>
-
-          <button
-            onClick={() => {
-              onAddToCart(
-                activeProduct,
-                selectedColor.name,
-                selectedColor.hex,
-                selectedSize,
-                activeDesignTitle,
-                activeArtworkUrl
-              );
-            }}
-            className="w-full py-2.5 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold uppercase tracking-wider transition-colors flex items-center justify-center gap-2 shadow-xs"
-          >
-            <ShoppingBag className="w-4 h-4 text-white" />
-            <span>Add Customized Item to Cart</span>
-          </button>
-        </div>
-      </div>
-
-      {/* CREATOR MARKETPLACE PUBLISH MODAL */}
-      {isCreatorPublishOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl p-6 max-w-md w-full shadow-2xl space-y-4 text-slate-900">
-            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-              <div className="flex items-center gap-2">
-                <Globe className="w-5 h-5 text-indigo-600" />
-                <h3 className="text-base font-bold">Publish to Creator Marketplace</h3>
-              </div>
-              <button onClick={() => setIsCreatorPublishOpen(false)} className="text-slate-400 hover:text-slate-600">
+      {/* Team Roster CSV Modal */}
+      {showRosterModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+          <div className="bg-white text-slate-900 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-slate-200">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h2 className="text-base font-display font-semibold">Team Roster CSV</h2>
+              <button
+                type="button"
+                onClick={() => setShowRosterModal(false)}
+                className="p-1 text-slate-400 hover:text-slate-900"
+                aria-label="Close team roster modal"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
-
-            <p className="text-xs text-slate-600">
-              Allow shoppers worldwide to buy your customized design. You earn an automated 15% royalty margin on every sale!
-            </p>
-
-            <div className="space-y-3">
-              <div>
-                <label className="text-xs font-semibold text-slate-700 block mb-1">Design Title:</label>
-                <input
-                  type="text"
-                  defaultValue={activeDesignTitle}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs font-semibold text-slate-800"
-                />
-              </div>
-
-              <div>
-                <label className="text-xs font-semibold text-slate-700 block mb-1">Your Royalty Margin (%):</label>
-                <input
-                  type="number"
-                  defaultValue={15}
-                  min="5"
-                  max="30"
-                  className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs font-semibold text-slate-800"
-                />
-                <span className="text-[10px] text-slate-500 block mt-1">Earnings credited to your vendor escrow ledger post-fulfillment.</span>
-              </div>
-
-              <button
-                onClick={() => {
-                  setCreatorPublishedSuccess(true);
-                  setTimeout(() => {
-                    setCreatorPublishedSuccess(false);
-                    setIsCreatorPublishOpen(false);
-                  }, 1500);
-                }}
-                className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg text-xs transition-colors shadow-xs"
-              >
-                {creatorPublishedSuccess ? '✓ Published to Storefront!' : 'Publish Design & Earn Royalties'}
-              </button>
+            <label className="flex items-center justify-center gap-2 border border-dashed border-slate-300 rounded-xl p-4 text-xs font-medium text-slate-700 hover:border-primary cursor-pointer">
+              <Upload className="w-4 h-4 text-primary" />
+              <span>Upload CSV (name, number, size)</span>
+              <input type="file" accept=".csv,text/csv" onChange={handleRosterCsv} className="hidden" />
+            </label>
+            <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 text-xs">
+              {rosterItems.map((r) => (
+                <div key={r.id} className="py-2 flex items-center justify-between font-mono">
+                  <span>{r.name}</span>
+                  <span>#{r.number} · {r.size}</span>
+                </div>
+              ))}
             </div>
-          </div>
-        </div>
-      )}
-
-      {/* TEAM ROSTER BULK IMPORTER MODAL */}
-      {isTeamRosterOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl p-6 max-w-lg w-full shadow-2xl space-y-4 text-slate-900 max-h-[85vh] overflow-y-auto">
-            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-              <div className="flex items-center gap-2">
-                <Users className="w-5 h-5 text-emerald-600" />
-                <h3 className="text-base font-bold">Dynamic Team Roster Customizer</h3>
-              </div>
-              <button onClick={() => setIsTeamRosterOpen(false)} className="text-slate-400 hover:text-slate-600">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <p className="text-xs text-slate-600">
-              Bulk customizer for sports teams, corporate orders, and collegiate clubs. Paste a CSV/Excel roster of Name, Number, Size.
-            </p>
-
-            <div className="space-y-2">
-              <label className="text-xs font-semibold text-slate-700 block">Paste CSV (Name, Number, Size):</label>
-              <textarea
-                rows={4}
-                value={rosterRawText}
-                onChange={(e) => setRosterRawText(e.target.value)}
-                className="w-full font-mono bg-slate-50 border border-slate-200 rounded-lg p-2.5 text-xs text-slate-800 focus:outline-none"
-              />
-              <button
-                onClick={handleParseRoster}
-                className="px-3 py-1 bg-slate-800 text-white text-xs font-semibold rounded hover:bg-slate-700"
-              >
-                Update Roster List
-              </button>
-            </div>
-
-            {/* Parsed Roster Table */}
-            <div className="space-y-2">
-              <span className="text-xs font-bold text-slate-800 block">Parsed Team Roster ({rosterItems.length} uniforms):</span>
-              <div className="border border-slate-200 rounded-lg overflow-hidden text-xs">
-                <table className="w-full text-left">
-                  <thead className="bg-slate-100 border-b border-slate-200">
-                    <tr>
-                      <th className="p-2">#</th>
-                      <th className="p-2">Player Name</th>
-                      <th className="p-2">Number</th>
-                      <th className="p-2">Size</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200">
-                    {rosterItems.map((item, idx) => (
-                      <tr key={item.id}>
-                        <td className="p-2 font-mono text-slate-400">{idx + 1}</td>
-                        <td className="p-2 font-semibold text-slate-800">{item.name}</td>
-                        <td className="p-2 font-mono text-blue-600 font-bold">{item.number}</td>
-                        <td className="p-2 font-mono text-slate-700">{item.size}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs flex items-center justify-between">
-              <div>
-                <span className="font-bold text-emerald-900 block">Tier-1 Bulk Discount Applied: 20% OFF</span>
-                <span className="text-emerald-700 text-[11px]">{rosterItems.length} custom team uniforms ready for batch rendering.</span>
-              </div>
-              <button
-                onClick={() => setIsTeamRosterOpen(false)}
-                className="px-3 py-1.5 bg-emerald-600 text-white font-bold rounded hover:bg-emerald-700"
-              >
-                Apply Roster Batch
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* QR Modal for WebXR */}
-      {showQrModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs">
-          <div className="w-full max-w-sm bg-white border border-slate-200 rounded-xl p-6 text-center space-y-4 shadow-xl text-slate-900">
-            <div className="w-12 h-12 rounded-lg bg-blue-50 text-blue-600 mx-auto flex items-center justify-center">
-              <QrCode className="w-6 h-6" />
-            </div>
-            <div>
-              <h3 className="text-base font-bold text-slate-900">Try On with AR</h3>
-              <p className="text-xs text-slate-500 mt-1">Scan with your phone to see "{activeProduct.name}" in your space.</p>
-            </div>
-            <div className="w-44 h-44 bg-slate-50 rounded-lg p-3 mx-auto border border-slate-200 flex items-center justify-center">
-              <QrCode className="w-28 h-28 text-slate-900" />
-            </div>
-            <button
-              onClick={() => setShowQrModal(false)}
-              className="w-full py-2 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold transition-colors"
-            >
-              Close
-            </button>
           </div>
         </div>
       )}

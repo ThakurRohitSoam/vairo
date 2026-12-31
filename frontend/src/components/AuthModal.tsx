@@ -1,10 +1,26 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import {
-  X, Eye, EyeOff, AlertCircle, CheckCircle2, Lock, Mail,
-  User as UserIcon, Building, ArrowRight, Loader2, ArrowLeft, KeyRound, ShieldCheck, RefreshCw,
+  X,
+  AlertCircle,
+  Building,
+  Loader2,
+  ShieldCheck,
+  Mail,
+  Lock,
+  User,
+  KeyRound,
+  ArrowLeft,
+  CheckCircle2,
 } from 'lucide-react';
 import { AuthUser } from '../types';
-import { loginUser, requestOtp, verifyOtp, getStoredUsers, requestPasswordResetOtp, resetPasswordWithOtp } from '../services/authService';
+import {
+  loginWithPassword,
+  registerWithPassword,
+  requestEmailOtp,
+  verifyEmailOtp,
+  requestPasswordReset,
+  confirmPasswordReset,
+} from '../services/authService';
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -13,7 +29,7 @@ interface AuthModalProps {
   onAuthenticated: (user: AuthUser) => void;
 }
 
-type ModalMode = 'login' | 'register' | 'otp-verify' | 'forgot-password' | 'reset-otp-verify';
+type AuthStep = 'login' | 'register' | 'otp-verify' | 'forgot-email' | 'forgot-reset';
 
 export const AuthModal: React.FC<AuthModalProps> = ({
   isOpen,
@@ -21,266 +37,204 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   role,
   onAuthenticated,
 }) => {
-  const [mode, setMode] = useState<ModalMode>('login');
-  const [otpIntent, setOtpIntent] = useState<'login' | 'register'>('login');
-
-  // Form State
-  const [name, setName] = useState('');
-  const [businessName, setBusinessName] = useState('');
+  const [step, setStep] = useState<AuthStep>('login');
   const [email, setEmail] = useState('');
-  const [resetEmail, setResetEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
+  const [firstName, setFirstName] = useState('');
+  const [lastName, setLastName] = useState('');
+  const [businessName, setBusinessName] = useState('');
   const [otp, setOtp] = useState('');
-  const [otpDebugCode, setOtpDebugCode] = useState('');
-
-  // UX & Timer State
-  const [showPassword, setShowPassword] = useState(false);
-  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [otpIsLogin, setOtpIsLogin] = useState(true);
+  const [devOtpHint, setDevOtpHint] = useState('');
+  const [newPassword, setNewPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [successMessage, setSuccessMessage] = useState('');
-  const [countdown, setCountdown] = useState(0);
-
-  // Timer countdown effect for OTP resend
-  useEffect(() => {
-    if (countdown > 0) {
-      const timer = setTimeout(() => setCountdown(c => c - 1), 1000);
-      return () => clearTimeout(timer);
-    }
-  }, [countdown]);
+  const [info, setInfo] = useState('');
 
   if (!isOpen) return null;
 
   const isCustomer = role === 'customer';
 
-  const resetForm = () => {
-    setName('');
-    setBusinessName('');
-    setEmail('');
-    setResetEmail('');
-    setPassword('');
-    setConfirmPassword('');
+  const resetMessages = () => {
+    setError('');
+    setInfo('');
+  };
+
+  const closeAndReset = () => {
+    resetMessages();
+    setDevOtpHint('');
     setOtp('');
-    setOtpDebugCode('');
-    setError('');
-    setSuccessMessage('');
-    setLoading(false);
-    setCountdown(0);
+    setStep('login');
+    onClose();
   };
 
-  const handleSwitchMode = (newMode: ModalMode) => {
-    setMode(newMode);
-    setError('');
-    setSuccessMessage('');
-  };
-
-  // ─── STEP 1: REQUEST OTP (Register or Quick Sign In) ──────────────────────────
-  const handleRequestOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    setSuccessMessage('');
-
-    const trimmedEmail = email.trim();
-    if (!trimmedEmail) {
-      setError('Please enter your email address.');
-      return;
-    }
-
-    if (mode === 'register') {
-      if (isCustomer && !name.trim()) {
-        setError('Please enter your full name.');
-        return;
-      }
-      if (!isCustomer && !businessName.trim()) {
-        setError('Please enter your business or studio name.');
-        return;
-      }
-      if (password.length < 6) {
-        setError('Password must be at least 6 characters.');
-        return;
-      }
-      if (password !== confirmPassword) {
-        setError('Passwords do not match. Please check and re-enter.');
-        return;
-      }
-    }
-
-    setLoading(true);
-    const currentIntent = mode === 'register' ? 'register' : 'login';
-    setOtpIntent(currentIntent);
-
-    try {
-      // Send OTP via backend Email / Mailpit (NO DB creation occurs yet!)
-      const res = await requestOtp(trimmedEmail, role, currentIntent === 'login');
-      if (res.otp_debug) {
-        setOtpDebugCode(res.otp_debug);
-      }
-      setSuccessMessage(`Verification code sent to ${trimmedEmail}! Check your inbox or Mailpit (http://localhost:8025).`);
-      setMode('otp-verify');
-      setCountdown(30);
-    } catch (err: any) {
-      setError(err?.message || 'Failed to send verification email. Please try again.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  // ─── STEP 2: VERIFY OTP AND COMMIT USER TO DATABASE ─────────────────────────
-  const handleVerifyOtpSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    setSuccessMessage('');
-
-    const trimmedEmail = email.trim();
-    const trimmedOtp = otp.trim();
-
-    if (!trimmedOtp || trimmedOtp.length !== 6) {
-      setError('Please enter the 6-digit verification code.');
-      return;
-    }
-
-    setLoading(true);
-    try {
-      const result = await verifyOtp({
-        email: trimmedEmail,
-        otp: trimmedOtp,
-        name: isCustomer ? name.trim() : (businessName.trim() || name.trim()),
-        password,
-        role,
-        businessName: !isCustomer ? businessName.trim() : undefined,
-        isLogin: otpIntent === 'login',
-      });
-
-      setSuccessMessage('Email verified successfully! Setting up your profile...');
-      setTimeout(() => {
-        onAuthenticated(result.user);
-        onClose();
-        resetForm();
-      }, 600);
-    } catch (err: any) {
-      setError(err?.message || 'Invalid or expired OTP code. Please check and try again.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  // ─── STANDARD LOGIN WITH PASSWORD ──────────────────────────────────────────
   const handlePasswordLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError('');
-    setSuccessMessage('');
-
-    const trimmedEmail = email.trim();
-    const trimmedPassword = password.trim();
-
-    if (!trimmedEmail || !trimmedPassword) {
-      setError('Please enter both email and password.');
-      return;
-    }
-
+    resetMessages();
     setLoading(true);
     try {
-      const result = await loginUser({ email: trimmedEmail, password: trimmedPassword });
-      onAuthenticated(result.user);
-      onClose();
-      resetForm();
+      const user = await loginWithPassword(email.trim(), password);
+      onAuthenticated(user);
+      closeAndReset();
     } catch (err: any) {
-      setError(err?.message || 'Authentication failed.');
+      setError(err?.message || 'Sign-in failed. Please check your credentials.');
     } finally {
       setLoading(false);
     }
   };
 
-  // ─── FORGOT PASSWORD HANDLER ──────────────────────────────────────────────
-  const handleForgotPassword = async (e: React.FormEvent) => {
+  const handleRequestOtp = async (isLoginFlow: boolean) => {
+    if (!email.trim()) {
+      setError('Enter your email address first.');
+      return;
+    }
+    resetMessages();
+    setLoading(true);
+    try {
+      const res = await requestEmailOtp(email.trim(), isLoginFlow);
+      setOtpIsLogin(isLoginFlow);
+      setDevOtpHint(res.otp_debug || '');
+      setInfo(res.message || `Verification code sent to ${email.trim()}.`);
+      setStep('otp-verify');
+    } catch (err: any) {
+      setError(err?.message || 'Could not send verification code.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleRegisterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError('');
-
-    const trimmedResetEmail = resetEmail.trim().toLowerCase();
-    if (!trimmedResetEmail) {
-      setError('Please enter your email address.');
+    resetMessages();
+    if (!email.trim() || !password) {
+      setError('Email and password are required.');
       return;
     }
-
     setLoading(true);
     try {
-      const res = await requestPasswordResetOtp(trimmedResetEmail);
-      setOtpDebugCode(res.otp_debug || '');
-      setMode('reset-otp-verify');
+      // Send 6-digit email OTP first so account is verified before creation
+      const res = await requestEmailOtp(email.trim(), false);
+      setOtpIsLogin(false);
+      setDevOtpHint(res.otp_debug || '');
+      setInfo(res.message || `Verification code sent to ${email.trim()}.`);
+      setStep('otp-verify');
     } catch (err: any) {
-      setError(err?.message || 'Something went wrong. Please try again.');
+      setError(err?.message || 'Could not start email verification.');
     } finally {
       setLoading(false);
     }
   };
 
-  const handlePasswordResetSubmit = async (e: React.FormEvent) => {
+  const handleDirectRegisterFallback = async () => {
+    resetMessages();
+    setLoading(true);
+    try {
+      const user = await registerWithPassword({
+        email: email.trim(),
+        password,
+        firstName: firstName.trim(),
+        lastName: lastName.trim(),
+        role,
+        businessName: !isCustomer ? businessName.trim() : undefined,
+      });
+      onAuthenticated(user);
+      closeAndReset();
+    } catch (err: any) {
+      setError(err?.message || 'Registration failed.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleVerifyOtp = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError('');
-    setSuccessMessage('');
-
-    if (password !== confirmPassword) {
-      setError('Passwords do not match.');
+    resetMessages();
+    if (!otp.trim()) {
+      setError('Enter the 6-digit code sent to your email.');
       return;
     }
-
     setLoading(true);
     try {
-      await resetPasswordWithOtp(resetEmail, otp, password);
-      setSuccessMessage('Password successfully reset! Please log in with your new password.');
-      setTimeout(() => {
-        handleSwitchMode('login');
-        resetForm();
-      }, 1500);
+      const user = await verifyEmailOtp({
+        email: email.trim(),
+        otp: otp.trim(),
+        isLogin: otpIsLogin,
+        firstName: firstName.trim() || undefined,
+        lastName: lastName.trim() || undefined,
+        password: password || undefined,
+        role,
+        businessName: !isCustomer ? businessName.trim() || undefined : undefined,
+      });
+      onAuthenticated(user);
+      closeAndReset();
     } catch (err: any) {
-      setError(err?.message || 'Invalid or expired OTP code. Please check and try again.');
+      setError(err?.message || 'Invalid or expired code.');
     } finally {
       setLoading(false);
     }
   };
 
-  const headerSubtitle = () => {
-    if (mode === 'forgot-password') return 'Recover your account';
-    if (mode === 'otp-verify') return 'Enter 6-digit verification code';
-    if (mode === 'reset-otp-verify') return 'Enter OTP and New Password';
-    if (mode === 'login') return 'Sign in to your account';
-    return 'Create your new account';
+  const handleForgotRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    resetMessages();
+    setLoading(true);
+    try {
+      const res = await requestPasswordReset(email.trim());
+      setDevOtpHint(res.otp_debug || '');
+      setInfo(res.message || 'Password reset code sent.');
+      setStep('forgot-reset');
+    } catch (err: any) {
+      setError(err?.message || 'Failed to send reset code.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleForgotConfirm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    resetMessages();
+    setLoading(true);
+    try {
+      const res = await confirmPasswordReset(email.trim(), otp.trim(), newPassword);
+      setInfo(res.message || 'Password updated. You can sign in now.');
+      setPassword('');
+      setNewPassword('');
+      setOtp('');
+      setDevOtpHint('');
+      setStep('login');
+    } catch (err: any) {
+      setError(err?.message || 'Password reset failed.');
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-md transition-all animate-fadeIn">
-      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden border border-slate-100 flex flex-col transition-all">
-
-        {/* Brand Header */}
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-md">
+      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden border border-slate-100 flex flex-col">
+        {/* Header */}
         <div className="bg-slate-900 text-white px-6 py-5 flex items-center justify-between border-b border-slate-800">
           <div className="flex items-center space-x-3">
-            {(mode === 'forgot-password' || mode === 'otp-verify' || mode === 'reset-otp-verify') && (
-              <button
-                type="button"
-                onClick={() => handleSwitchMode(mode === 'otp-verify' ? 'register' : mode === 'reset-otp-verify' ? 'forgot-password' : 'login')}
-                className="w-8 h-8 flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors mr-1"
-                aria-label="Back"
-              >
-                <ArrowLeft className="w-4 h-4" />
-              </button>
-            )}
             <div className="w-9 h-9 bg-blue-600 rounded-xl flex items-center justify-center text-white font-bold text-lg shadow-md shrink-0">
               V
             </div>
             <div>
               <div className="flex items-center gap-2">
                 <span className="text-base font-bold tracking-tight text-white">Vairo</span>
-                <span className="text-[10px] uppercase font-semibold px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-300 border border-blue-400/30">
+                <span className="text-[10px] uppercase font-semibold px-2 py-0.5 rounded-md bg-blue-500/20 text-blue-300 border border-blue-400/30">
                   {isCustomer ? 'Store' : 'Vendor'}
                 </span>
               </div>
-              <p className="text-xs text-slate-400 font-normal">{headerSubtitle()}</p>
+              <p className="text-xs text-slate-400 font-normal">
+                {step === 'login' && (isCustomer ? 'Sign in with email or OTP' : 'Access your Vendor Seller Hub')}
+                {step === 'register' && (isCustomer ? 'Create your Vairo account' : 'Register your print house')}
+                {step === 'otp-verify' && 'Verify your 6-digit email code'}
+                {(step === 'forgot-email' || step === 'forgot-reset') && 'Reset your password via email OTP'}
+              </p>
             </div>
           </div>
-
           <button
-            onClick={() => { onClose(); resetForm(); setMode('login'); }}
+            onClick={closeAndReset}
             className="w-8 h-8 flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
             aria-label="Close"
           >
@@ -288,242 +242,86 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           </button>
         </div>
 
-        {/* Modal Body */}
-        <div className="p-6 overflow-y-auto max-h-[80vh]">
+        <div className="p-6 space-y-4">
+          {/* Tabs for Login / Register */}
+          {(step === 'login' || step === 'register') && (
+            <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-xl">
+              <button
+                type="button"
+                onClick={() => {
+                  resetMessages();
+                  setStep('login');
+                }}
+                className={`py-2 text-xs font-semibold rounded-lg transition-colors ${
+                  step === 'login' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                Sign In
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  resetMessages();
+                  setStep('register');
+                }}
+                className={`py-2 text-xs font-semibold rounded-lg transition-colors ${
+                  step === 'register' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                Create Account
+              </button>
+            </div>
+          )}
 
-          {/* Messages */}
           {error && (
-            <div className="mb-5 p-3.5 bg-red-50 border border-red-200 rounded-xl flex items-start gap-3 text-red-700">
-              <AlertCircle className="w-5 h-5 shrink-0 text-red-500 mt-0.5" />
-              <div className="text-xs leading-relaxed font-medium">{error}</div>
+            <div className="p-3 bg-red-50 border border-red-200 rounded-xl flex items-start gap-2.5 text-red-700 text-xs">
+              <AlertCircle className="w-4 h-4 shrink-0 text-red-500 mt-0.5" />
+              <span>{error}</span>
             </div>
           )}
 
-          {successMessage && (
-            <div className="mb-5 p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl flex items-start gap-3 text-emerald-800">
-              <CheckCircle2 className="w-5 h-5 shrink-0 text-emerald-500 mt-0.5" />
-              <div className="text-xs leading-relaxed font-medium">{successMessage}</div>
+          {info && (
+            <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl flex items-start gap-2.5 text-emerald-800 text-xs">
+              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 mt-0.5" />
+              <div>
+                <p>{info}</p>
+                {devOtpHint && (
+                  <p className="mt-1 font-mono text-[11px] text-emerald-900">
+                    Local DEBUG code: <strong>{devOtpHint}</strong>
+                  </p>
+                )}
+              </div>
             </div>
           )}
 
-          {/* ── MODE: OTP VERIFICATION SCREEN ────────────────────────────────────────── */}
-          {mode === 'otp-verify' && (
-            <form onSubmit={handleVerifyOtpSubmit} className="flex flex-col gap-4">
-              <div className="p-4 bg-blue-50/70 border border-blue-100 rounded-xl text-xs text-slate-700 leading-relaxed">
-                <div className="flex items-center gap-2 font-semibold text-blue-900 mb-1">
-                  <ShieldCheck className="w-4 h-4 text-blue-600" />
-                  Email Verification Code
-                </div>
-                <p>
-                  We sent a 6-digit OTP code to <strong className="text-slate-900">{email}</strong> via Mailpit.
-                </p>
-                <p className="mt-1 text-[11px] text-slate-500">
-                  Open Mailpit Web UI at <a href="http://localhost:8025" target="_blank" rel="noreferrer" className="text-blue-600 underline font-mono">http://localhost:8025</a> to view the email.
-                </p>
-                {otpDebugCode && (
-                  <div className="mt-2 p-2 bg-white rounded border border-blue-200 font-mono text-[11px] text-blue-700 flex items-center justify-between">
-                    <span>Debug OTP Code: <strong>{otpDebugCode}</strong></span>
-                    <button
-                      type="button"
-                      onClick={() => setOtp(otpDebugCode)}
-                      className="text-[10px] text-blue-600 hover:underline font-sans font-medium"
-                    >
-                      Auto-fill
-                    </button>
-                  </div>
-                )}
-              </div>
-
+          {/* LOGIN STEP */}
+          {step === 'login' && (
+            <form onSubmit={handlePasswordLogin} className="space-y-3.5">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  Enter 6-Digit OTP
-                </label>
-                <div className="relative">
-                  <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    maxLength={6}
-                    value={otp}
-                    onChange={(e) => setOtp(e.target.value.replace(/\D/g, ''))}
-                    placeholder="123456"
-                    className="w-full pl-9 pr-3 py-3 bg-slate-50 border border-slate-200 rounded-xl text-base font-mono tracking-widest text-center text-slate-900 placeholder:text-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white transition-all"
-                    disabled={loading}
-                    autoFocus
-                    required
-                  />
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                disabled={loading || otp.length !== 6}
-                className="w-full py-3 bg-blue-600 hover:bg-blue-500 active:bg-blue-700 text-white font-semibold text-xs rounded-xl shadow-md hover:shadow-lg transition-all flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {loading ? (
-                  <><Loader2 className="w-4 h-4 animate-spin" /><span>Verifying & Logging In...</span></>
-                ) : (
-                  <><span>Verify & Proceed to Profile</span><ArrowRight className="w-4 h-4" /></>
-                )}
-              </button>
-
-              <div className="flex items-center justify-between text-xs pt-2">
-                <button
-                  type="button"
-                  onClick={() => setMode('register')}
-                  className="text-slate-500 hover:text-slate-800"
-                >
-                  Change Email
-                </button>
-                <button
-                  type="button"
-                  disabled={countdown > 0 || loading}
-                  onClick={handleRequestOtp}
-                  className="text-blue-600 font-semibold hover:underline flex items-center gap-1 disabled:opacity-50"
-                >
-                  <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
-                  {countdown > 0 ? `Resend Code (${countdown}s)` : 'Resend Code'}
-                </button>
-              </div>
-            </form>
-          )}
-
-          {/* ── MODE: RESET PASSWORD WITH OTP ────────────────────────────────────────── */}
-          {mode === 'reset-otp-verify' && (
-            <form onSubmit={handlePasswordResetSubmit} className="flex flex-col gap-4">
-              <div className="p-4 bg-blue-50/70 border border-blue-100 rounded-xl text-xs text-slate-700 leading-relaxed">
-                <div className="flex items-center gap-2 font-semibold text-blue-900 mb-1">
-                  <ShieldCheck className="w-4 h-4 text-blue-600" />
-                  Password Reset Code
-                </div>
-                <p>
-                  We sent a 6-digit reset code to <strong className="text-slate-900">{resetEmail}</strong>.
-                </p>
-                {otpDebugCode && (
-                  <div className="mt-2 p-2 bg-white rounded border border-blue-200 font-mono text-[11px] text-blue-700 flex items-center justify-between">
-                    <span>Debug Code: <strong>{otpDebugCode}</strong></span>
-                    <button
-                      type="button"
-                      onClick={() => setOtp(otpDebugCode)}
-                      className="text-[10px] text-blue-600 hover:underline font-sans font-medium"
-                    >
-                      Auto-fill
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">Enter 6-Digit OTP</label>
-                <div className="relative">
-                  <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    maxLength={6}
-                    value={otp}
-                    onChange={(e) => setOtp(e.target.value.replace(/\D/g, ''))}
-                    placeholder="123456"
-                    className="w-full pl-9 pr-3 py-3 bg-slate-50 border border-slate-200 rounded-xl text-base font-mono tracking-widest text-center text-slate-900 placeholder:text-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white transition-all"
-                    disabled={loading}
-                    autoFocus
-                    required
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">New Password</label>
-                <div className="relative">
-                  <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="••••••••"
-                    className="w-full pl-9 pr-10 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white transition-all"
-                    disabled={loading}
-                    required
-                    minLength={6}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword(!showPassword)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 focus:outline-none p-1 rounded"
-                    tabIndex={-1}
-                  >
-                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">Confirm New Password</label>
-                <div className="relative">
-                  <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type={showConfirmPassword ? 'text' : 'password'}
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder="••••••••"
-                    className="w-full pl-9 pr-10 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white transition-all"
-                    disabled={loading}
-                    required
-                    minLength={6}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowConfirmPassword(!showConfirmPassword)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 focus:outline-none p-1 rounded"
-                    tabIndex={-1}
-                  >
-                    {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                disabled={loading || otp.length !== 6 || password.length < 6 || confirmPassword.length < 6}
-                className="w-full py-3 mt-2 bg-blue-600 hover:bg-blue-500 active:bg-blue-700 text-white font-semibold text-xs rounded-xl shadow-md hover:shadow-lg transition-all flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {loading ? (
-                  <><Loader2 className="w-4 h-4 animate-spin" /><span>Resetting Password...</span></>
-                ) : (
-                  <><span>Reset Password</span><CheckCircle2 className="w-4 h-4" /></>
-                )}
-              </button>
-            </form>
-          )}
-
-          {/* ── MODE: LOGIN FORM ────────────────────────────────────────── */}
-          {mode === 'login' && (
-            <form onSubmit={handlePasswordLogin} className="flex flex-col gap-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  Email Address
-                </label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Email</label>
                 <div className="relative">
                   <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
                     type="email"
+                    required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="name@example.com"
-                    className="w-full pl-9 pr-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white transition-all"
-                    disabled={loading}
-                    required
+                    placeholder="you@example.com"
+                    className="w-full pl-9 pr-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white"
                   />
                 </div>
               </div>
 
               <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <label className="block text-xs font-semibold text-slate-700">
-                    Password
-                  </label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-xs font-semibold text-slate-700">Password</label>
                   <button
                     type="button"
-                    onClick={() => handleSwitchMode('forgot-password')}
-                    className="text-xs text-blue-600 font-medium hover:underline"
+                    onClick={() => {
+                      resetMessages();
+                      setStep('forgot-email');
+                    }}
+                    className="text-[11px] font-medium text-blue-600 hover:underline"
                   >
                     Forgot password?
                   </button>
@@ -531,86 +329,67 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 <div className="relative">
                   <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
-                    type={showPassword ? 'text' : 'password'}
+                    type="password"
+                    required
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="••••••••"
-                    className="w-full pl-9 pr-9 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white transition-all"
-                    disabled={loading}
-                    required
+                    className="w-full pl-9 pr-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white"
                   />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword(!showPassword)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-                  >
-                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
                 </div>
               </div>
 
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full py-3 bg-blue-600 hover:bg-blue-500 active:bg-blue-700 text-white font-semibold text-xs rounded-xl shadow-md hover:shadow-lg transition-all flex items-center justify-center gap-2 disabled:opacity-70 disabled:cursor-not-allowed mt-1"
+                className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold rounded-xl flex items-center justify-center gap-2 disabled:opacity-60"
               >
-                {loading ? (
-                  <><Loader2 className="w-4 h-4 animate-spin" /><span>Signing in...</span></>
-                ) : (
-                  <><span>Sign In</span><ArrowRight className="w-4 h-4" /></>
-                )}
+                {loading && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>Sign In</span>
               </button>
-
-              <div className="relative my-2">
-                <div className="absolute inset-0 flex items-center"><div className="w-full border-t border-slate-200"></div></div>
-                <div className="relative flex justify-center text-[11px]"><span className="bg-white px-2 text-slate-400">or sign in with email OTP</span></div>
-              </div>
 
               <button
                 type="button"
-                onClick={handleRequestOtp}
-                disabled={loading || !email.trim()}
-                className="w-full py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold text-xs rounded-xl transition-all flex items-center justify-center gap-2 border border-slate-200 disabled:opacity-50"
+                onClick={() => handleRequestOtp(true)}
+                disabled={loading}
+                className="w-full py-2.5 bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 text-xs font-semibold rounded-xl flex items-center justify-center gap-2 disabled:opacity-60"
               >
-                <Mail className="w-4 h-4 text-blue-600" />
-                <span>Send One-Time Passcode (OTP)</span>
+                <KeyRound className="w-3.5 h-3.5 text-slate-500" />
+                <span>Sign in with 6-digit email OTP</span>
               </button>
-
-              <div className="mt-4 text-center text-xs text-slate-600">
-                Don't have an account?{' '}
-                <button
-                  type="button"
-                  onClick={() => handleSwitchMode('register')}
-                  className="text-blue-600 font-semibold hover:underline"
-                >
-                  Create account
-                </button>
-              </div>
             </form>
           )}
 
-          {/* ── MODE: REGISTER FORM (Requests Email OTP) ─────────────────────── */}
-          {mode === 'register' && (
-            <form onSubmit={handleRequestOtp} className="flex flex-col gap-3.5">
-              {isCustomer ? (
+          {/* REGISTER STEP */}
+          {step === 'register' && (
+            <form onSubmit={handleRegisterSubmit} className="space-y-3">
+              <div className="grid grid-cols-2 gap-2.5">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Full Name
-                  </label>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">First name</label>
                   <div className="relative">
-                    <UserIcon className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <User className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                     <input
                       type="text"
-                      value={name}
-                      onChange={(e) => setName(e.target.value)}
-                      placeholder="Alex Morgan"
-                      className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white transition-all"
-                      disabled={loading}
-                      required
+                      value={firstName}
+                      onChange={(e) => setFirstName(e.target.value)}
+                      placeholder="Alex"
+                      className="w-full pl-8 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white"
                     />
                   </div>
                 </div>
-              ) : (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Last name</label>
+                  <input
+                    type="text"
+                    value={lastName}
+                    onChange={(e) => setLastName(e.target.value)}
+                    placeholder="Rivera"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white"
+                  />
+                </div>
+              </div>
+
+              {!isCustomer && (
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     Studio / Business Name
@@ -621,148 +400,198 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       type="text"
                       value={businessName}
                       onChange={(e) => setBusinessName(e.target.value)}
-                      placeholder="Apex Apparel Studio"
-                      className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white transition-all"
-                      disabled={loading}
-                      required
+                      placeholder="Studio Craft Co."
+                      className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white"
                     />
                   </div>
                 </div>
               )}
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Email Address
-                </label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Email</label>
                 <div className="relative">
                   <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
                     type="email"
+                    required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="name@example.com"
-                    className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white transition-all"
-                    disabled={loading}
-                    required
+                    placeholder="you@example.com"
+                    className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Create Password
-                </label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Password</label>
                 <div className="relative">
                   <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
-                    type={showPassword ? 'text' : 'password'}
+                    type="password"
+                    required
+                    minLength={8}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="At least 6 characters"
-                    className="w-full pl-9 pr-9 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white transition-all"
-                    disabled={loading}
-                    required
+                    placeholder="Minimum 8 characters"
+                    className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white"
                   />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword(!showPassword)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-                  >
-                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
                 </div>
               </div>
+
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold rounded-xl flex items-center justify-center gap-2 disabled:opacity-60"
+              >
+                {loading && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>Send Verification OTP</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleDirectRegisterFallback}
+                disabled={loading || !email.trim() || password.length < 8}
+                className="w-full text-[11px] font-medium text-slate-500 hover:text-slate-800 py-1 disabled:opacity-40"
+              >
+                Register immediately without email OTP
+              </button>
+            </form>
+          )}
+
+          {/* OTP VERIFICATION STEP */}
+          {step === 'otp-verify' && (
+            <form onSubmit={handleVerifyOtp} className="space-y-4">
+              <button
+                type="button"
+                onClick={() => {
+                  resetMessages();
+                  setStep(otpIsLogin ? 'login' : 'register');
+                }}
+                className="inline-flex items-center gap-1.5 text-xs text-slate-500 hover:text-slate-800"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                Back
+              </button>
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Confirm Password
+                  6-digit code sent to {email}
                 </label>
-                <div className="relative">
-                  <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type={showConfirmPassword ? 'text' : 'password'}
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder="Re-enter password"
-                    className="w-full pl-9 pr-9 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white transition-all"
-                    disabled={loading}
-                    required
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowConfirmPassword(!showConfirmPassword)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-                  >
-                    {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
-              </div>
-
-              <div className="p-3 bg-blue-50 border border-blue-100 rounded-xl text-[11px] text-blue-800 leading-normal">
-                <span className="font-semibold">Security Note:</span> An email verification code (OTP) will be sent to Mailpit before your account details are saved.
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  required
+                  value={otp}
+                  onChange={(e) => setOtp(e.target.value.replace(/\D/g, ''))}
+                  placeholder="123456"
+                  className="w-full px-4 py-3 text-center font-mono text-xl tracking-[0.4em] bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white"
+                />
               </div>
 
               <button
                 type="submit"
-                disabled={loading}
-                className="w-full py-3 bg-blue-600 hover:bg-blue-500 active:bg-blue-700 text-white font-semibold text-xs rounded-xl shadow-md hover:shadow-lg transition-all flex items-center justify-center gap-2 disabled:opacity-70 disabled:cursor-not-allowed mt-1"
+                disabled={loading || otp.length !== 6}
+                className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold rounded-xl flex items-center justify-center gap-2 disabled:opacity-60"
               >
-                {loading ? (
-                  <><Loader2 className="w-4 h-4 animate-spin" /><span>Sending Email OTP...</span></>
-                ) : (
-                  <><span>Send Verification Code</span><ArrowRight className="w-4 h-4" /></>
-                )}
+                {loading && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>Verify & Continue</span>
               </button>
 
-              <div className="mt-2 text-center text-xs text-slate-600">
-                Already have an account?{' '}
-                <button
-                  type="button"
-                  onClick={() => handleSwitchMode('login')}
-                  className="text-blue-600 font-semibold hover:underline"
-                >
-                  Sign in
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => handleRequestOtp(otpIsLogin)}
+                disabled={loading}
+                className="w-full text-xs text-blue-600 hover:underline font-medium"
+              >
+                Resend code
+              </button>
             </form>
           )}
 
-          {/* ── FORGOT PASSWORD / SENT CONFIRMATION ──────────────────────── */}
-          {mode === 'forgot-password' && (
-            <form onSubmit={handleForgotPassword} className="flex flex-col gap-4">
+          {/* FORGOT PASSWORD - REQUEST OTP */}
+          {step === 'forgot-email' && (
+            <form onSubmit={handleForgotRequest} className="space-y-4">
+              <button
+                type="button"
+                onClick={() => {
+                  resetMessages();
+                  setStep('login');
+                }}
+                className="inline-flex items-center gap-1.5 text-xs text-slate-500 hover:text-slate-800"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                Back to sign in
+              </button>
+
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  Email Address
-                </label>
-                <div className="relative">
-                  <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="email"
-                    value={resetEmail}
-                    onChange={(e) => setResetEmail(e.target.value)}
-                    placeholder="name@example.com"
-                    className="w-full pl-9 pr-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white transition-all"
-                    disabled={loading}
-                    required
-                  />
-                </div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Account email</label>
+                <input
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@example.com"
+                  className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white"
+                />
               </div>
 
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full py-3 bg-blue-600 hover:bg-blue-500 active:bg-blue-700 text-white font-semibold text-xs rounded-xl shadow-md hover:shadow-lg transition-all flex items-center justify-center gap-2 disabled:opacity-70 disabled:cursor-not-allowed"
+                className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold rounded-xl flex items-center justify-center gap-2 disabled:opacity-60"
               >
-                {loading ? (
-                  <><Loader2 className="w-4 h-4 animate-spin" /><span>Sending...</span></>
-                ) : (
-                  <><span>Send Reset Link</span><ArrowRight className="w-4 h-4" /></>
-                )}
+                {loading && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>Send Reset Code</span>
               </button>
             </form>
           )}
 
+          {/* FORGOT PASSWORD - CONFIRM */}
+          {step === 'forgot-reset' && (
+            <form onSubmit={handleForgotConfirm} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">6-digit reset code</label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  required
+                  value={otp}
+                  onChange={(e) => setOtp(e.target.value.replace(/\D/g, ''))}
+                  placeholder="123456"
+                  className="w-full px-4 py-2.5 text-center font-mono text-lg tracking-[0.35em] bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">New password</label>
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="Minimum 8 characters"
+                  className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold rounded-xl flex items-center justify-center gap-2 disabled:opacity-60"
+              >
+                {loading && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>Update Password</span>
+              </button>
+            </form>
+          )}
 
+          <div className="flex items-start gap-2 text-[11px] text-slate-500 bg-slate-50 border border-slate-100 rounded-xl p-3">
+            <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+            <span>
+              Authenticated directly against the Django backend using token auth and email OTP. OAuth providers can be added later.
+            </span>
+          </div>
         </div>
       </div>
     </div>

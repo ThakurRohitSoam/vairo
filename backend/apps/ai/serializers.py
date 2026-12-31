@@ -68,3 +68,9 @@ class AddToDesignSerializer(serializers.Serializer):
     y = serializers.FloatField(default=0.25)
     width = serializers.FloatField(default=0.5)
     height = serializers.FloatField(default=0.5)
+
+
+class EnhancePromptSerializer(serializers.Serializer):
+    prompt = serializers.CharField(max_length=1500)
+    style = serializers.CharField(max_length=100, required=False, allow_blank=True, default='Streetwear Graphic')
+

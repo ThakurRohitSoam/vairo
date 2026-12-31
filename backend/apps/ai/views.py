@@ -237,3 +237,80 @@ class AIGenerationViewSet(viewsets.ModelViewSet):
             'surface_id': str(surface.id),
             'layer_id': str(layer.id)
         }, status=status.HTTP_201_CREATED)
+
+
+import json
+import requests
+from rest_framework.views import APIView
+from apps.ai.serializers import EnhancePromptSerializer
+
+
+class EnhancePromptView(APIView):
+    """
+    Server-side Gemini prompt enhancement for print-on-demand artwork generation.
+    Requires GEMINI_API_KEY configured in Django environment.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request):
+        serializer = EnhancePromptSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        prompt = serializer.validated_data['prompt'].strip()
+        style = serializer.validated_data.get('style') or 'Streetwear Graphic'
+
+        api_key = getattr(settings, 'GEMINI_API_KEY', '') or ''
+        if not api_key:
+            return Response(
+                {'detail': 'GEMINI_API_KEY is not configured on the Django server.'},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        instruction = (
+            "You are a print-on-demand apparel art director. Enhance the user's artwork prompt "
+            "for high-contrast, crisp DTG/screen-printing output with clean isolated edges.\n"
+            f"Style: {style}\n"
+            f"User prompt: {prompt}\n\n"
+            "Respond strictly with valid JSON containing keys: "
+            "enhancedPrompt (string), negativePrompt (string), recommendedStyleNotes (string)."
+        )
+
+        endpoint = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"gemini-2.0-flash:generateContent?key={api_key}"
+        )
+        try:
+            resp = requests.post(
+                endpoint,
+                json={
+                    'contents': [{'parts': [{'text': instruction}]}],
+                    'generationConfig': {'responseMimeType': 'application/json', 'temperature': 0.7},
+                },
+                timeout=20,
+            )
+            if not resp.ok:
+                return Response(
+                    {'detail': f'Gemini API returned status {resp.status_code}.'},
+                    status=status.HTTP_502_BAD_GATEWAY,
+                )
+            payload = resp.json()
+            text = (
+                payload.get('candidates', [{}])[0]
+                .get('content', {})
+                .get('parts', [{}])[0]
+                .get('text', '')
+            )
+            parsed = json.loads(text) if text else {}
+            return Response(
+                {
+                    'enhancedPrompt': parsed.get('enhancedPrompt') or prompt,
+                    'negativePrompt': parsed.get('negativePrompt') or 'blurry, low contrast, watermark, cluttered background',
+                    'recommendedStyleNotes': parsed.get('recommendedStyleNotes') or f'Optimized for {style} DTG printing at 300 DPI.',
+                },
+                status=status.HTTP_200_OK,
+            )
+        except (requests.RequestException, ValueError, KeyError, IndexError) as exc:
+            return Response(
+                {'detail': f'Prompt enhancement failed: {exc}'},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+

@@ -1,20 +1,36 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { DollarSign, Wallet, ArrowUpRight, Clock, CheckCircle2, AlertCircle, FileText, Download, ShieldCheck } from 'lucide-react';
 import { VendorPayoutLedgerItem } from '../types';
+import { vendorApi } from '../services/api';
 
 export const VendorFinancialsView: React.FC = () => {
-  const [ledger] = useState<VendorPayoutLedgerItem[]>([]);
+  const [ledger, setLedger] = useState<VendorPayoutLedgerItem[]>([]);
 
   const [payoutRequested, setPayoutRequested] = useState(false);
+
+  const loadLedger = async () => {
+    const rows = await vendorApi.getFinancials();
+    setLedger(rows);
+  };
+
+  useEffect(() => {
+    loadLedger();
+  }, []);
 
   const totalGross = ledger.reduce((acc, item) => acc + item.grossAmount, 0);
   const totalFees = ledger.reduce((acc, item) => acc + item.platformFee, 0);
   const totalSettled = ledger.filter(i => i.status === 'SETTLED').reduce((acc, i) => acc + i.netPayout, 0);
   const pendingEscrow = ledger.filter(i => i.status === 'PENDING_DELIVERY').reduce((acc, i) => acc + i.netPayout, 0);
 
-  const handleRequestPayout = () => {
-    setPayoutRequested(true);
-    setTimeout(() => setPayoutRequested(false), 4000);
+  const handleRequestPayout = async () => {
+    try {
+      await vendorApi.requestPayout();
+      setPayoutRequested(true);
+      await loadLedger();
+      setTimeout(() => setPayoutRequested(false), 4000);
+    } catch (err) {
+      console.error('Failed to request payout:', err);
+    }
   };
 
   return (

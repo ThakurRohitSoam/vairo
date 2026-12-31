@@ -61,27 +61,32 @@ export const AIStudioView: React.FC<AIStudioViewProps> = ({
   const handleGenerate = async () => {
     if (!prompt.trim()) return;
     setIsGenerating(true);
-    setAppliedToast('Submitting AI generation job to Celery worker...');
+    setAppliedToast('Optimizing prompt with Gemini AI...');
     try {
+      const styleName = AESTHETIC_STYLES.find(s => s.id === selectedStyle)?.name || selectedStyle;
       const gen = await aiApi.createGeneration({
-        prompt: prompt,
+        prompt,
         negative_prompt: negativePrompt,
-        style: selectedStyle,
+        style: styleName,
         aspect_ratio: '1:1',
       });
+
+      if (gen.prompt && gen.prompt !== prompt) {
+        setPrompt(gen.prompt);
+      }
 
       if (gen.output_asset_detail?.download_url) {
         onApplyArtworkToStudio(gen.output_asset_detail.download_url, gen.prompt);
         setAppliedToast('AI artwork generated successfully! Applied to Studio.');
       } else {
-        setAppliedToast('AI Generation Job Queued on Celery backend.');
+        setAppliedToast('Prompt optimized with Gemini and saved to your AI workspace!');
       }
     } catch (err: any) {
       console.warn('AI generation API error:', err);
-      setAppliedToast(`AI Job Dispatched: ${err.message || 'Completed'}`);
+      setAppliedToast(err.message || 'Could not reach AI service. Please try again.');
     } finally {
       setIsGenerating(false);
-      setTimeout(() => setAppliedToast(null), 3500);
+      setTimeout(() => setAppliedToast(null), 4000);
     }
   };
 

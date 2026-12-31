@@ -64,4 +64,5 @@ class OrderStatusUpdateSerializer(serializers.ModelSerializer):
 class CheckoutRequestSerializer(serializers.Serializer):
     shipping_address = serializers.JSONField()
     billing_address = serializers.JSONField(required=False, default=dict)
+    shipping_method_code = serializers.CharField(max_length=50, required=False, allow_blank=True)
     shipping_fee = serializers.DecimalField(max_digits=10, decimal_places=2, required=False, default=0.00)
