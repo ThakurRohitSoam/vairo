@@ -132,16 +132,19 @@ STATIC_ROOT = BASE_DIR / 'staticfiles'
 MEDIA_URL = 'media/'
 MEDIA_ROOT = BASE_DIR / 'media'
 
-# Object Storage (S3 / MinIO) settings
+# Object Storage (S3 / MinIO / R2) — configured purely via environment variables.
+# Leave STORAGE_ENDPOINT empty for native AWS S3 regional endpoints.
 AWS_ACCESS_KEY_ID = os.environ.get('STORAGE_ACCESS_KEY', os.environ.get('AWS_ACCESS_KEY_ID', ''))
 AWS_SECRET_ACCESS_KEY = os.environ.get('STORAGE_SECRET_KEY', os.environ.get('AWS_SECRET_ACCESS_KEY', ''))
 AWS_STORAGE_BUCKET_NAME = os.environ.get('STORAGE_BUCKET', 'vairo-assets')
-AWS_S3_ENDPOINT_URL = os.environ.get('STORAGE_ENDPOINT', os.environ.get('MINIO_ENDPOINT', 'http://localhost:9000'))
-AWS_S3_REGION_NAME = os.environ.get('AWS_REGION', 'us-east-1')
+_raw_storage_endpoint = os.environ.get('STORAGE_ENDPOINT', os.environ.get('MINIO_ENDPOINT', '')).strip()
+AWS_S3_ENDPOINT_URL = _raw_storage_endpoint or None
+AWS_S3_REGION_NAME = os.environ.get('STORAGE_REGION', os.environ.get('AWS_REGION', 'us-east-1'))
 AWS_S3_SIGNATURE_VERSION = 's3v4'
 AWS_S3_FILE_OVERWRITE = False
 AWS_DEFAULT_ACL = None
-AWS_S3_VERIFY = False
+AWS_S3_VERIFY = os.environ.get('STORAGE_VERIFY_SSL', 'True').lower() in ('true', '1', 't')
+AWS_S3_ADDRESSING_STYLE = os.environ.get('STORAGE_ADDRESSING_STYLE', 'auto')
 
 if AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY:
     STORAGES = {
@@ -185,19 +188,49 @@ GEMINI_API_KEY = os.environ.get('GEMINI_API_KEY', '')
 # Default primary key field type
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
-# Email settings (Mailpit integration)
+# Cache & Channels (Redis) — configured purely via REDIS_URL / CACHE_URL
+REDIS_URL = os.environ.get('REDIS_URL', '').strip()
+CACHE_URL = os.environ.get('CACHE_URL', REDIS_URL).strip()
+
+if CACHE_URL:
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.redis.RedisCache',
+            'LOCATION': CACHE_URL,
+        }
+    }
+else:
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+        }
+    }
+
+# Email settings (Mailpit in local dev, any SMTP/cloud provider in prod via env)
 EMAIL_BACKEND = os.environ.get('EMAIL_BACKEND', 'django.core.mail.backends.smtp.EmailBackend')
 EMAIL_HOST = os.environ.get('EMAIL_HOST', 'localhost')
 EMAIL_PORT = int(os.environ.get('EMAIL_PORT', 1025))
+EMAIL_HOST_USER = os.environ.get('EMAIL_HOST_USER', os.environ.get('EMAIL_USER', ''))
+EMAIL_HOST_PASSWORD = os.environ.get('EMAIL_HOST_PASSWORD', os.environ.get('EMAIL_PASSWORD', ''))
 EMAIL_USE_TLS = os.environ.get('EMAIL_USE_TLS', 'False').lower() in ('true', '1', 't')
+EMAIL_USE_SSL = os.environ.get('EMAIL_USE_SSL', 'False').lower() in ('true', '1', 't')
 DEFAULT_FROM_EMAIL = os.environ.get('DEFAULT_FROM_EMAIL', 'Vairo AI <noreply@vairo.ai>')
 
 # ASGI Configuration for Channels (WebSockets)
-ASGI_APPLICATION = 'config.routing.application'
+ASGI_APPLICATION = 'config.asgi.application'
 
-CHANNEL_LAYERS = {
-    "default": {
-        "BACKEND": "channels.layers.InMemoryChannelLayer"
+if REDIS_URL:
+    CHANNEL_LAYERS = {
+        'default': {
+            'BACKEND': 'channels_redis.core.RedisChannelLayer',
+            'CONFIG': {
+                'hosts': [REDIS_URL],
+            },
+        }
     }
-}
-
+else:
+    CHANNEL_LAYERS = {
+        'default': {
+            'BACKEND': 'channels.layers.InMemoryChannelLayer',
+        }
+    }
